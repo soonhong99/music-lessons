@@ -3147,6 +3147,23 @@ function renderSingleNote(id, pos, key, color, opts) {
   vn.setStyle({ fillStyle: color, strokeStyle: color });
   const voice = new Voice({ num_beats: 4, beat_value: 4 }).addTickables([vn]);
   new Formatter().joinVoices([voice]).formatToStave([voice], stave);
+  // optional open-string rails behind the note: [{s, opacity}]
+  (o.rails || []).forEach(gd => {
+    if (!(gd.opacity > 0)) return;
+    const g = new StaveNote({ keys: [GUIDE_POS[gd.s]], duration: 'w' });
+    g.setStave(stave);
+    const y = g.getYs()[0];
+    const x0 = stave.getNoteStartX() - 6, x1 = stave.getX() + stave.getWidth();
+    ctx.save();
+    ctx.setFillStyle(GUIDE_COLOR[gd.s] + (gd.opacity >= 1 ? '40' : '1C'));
+    ctx.fillRect(x0, y - 4, x1 - x0, 8);
+    if (gd.opacity >= 1) {
+      ctx.setFillStyle(GUIDE_COLOR[gd.s]);
+      ctx.setFont('Jua, sans-serif', 10, 'normal');
+      ctx.fillText(GUIDE_NAME[gd.s], x1 - 13, y + 3.5);
+    }
+    ctx.restore();
+  });
   voice.draw(ctx, stave);
   const svg = container.querySelector('svg');
   if (svg) {
@@ -5214,6 +5231,147 @@ function buildMemoryMatch(s, meta, slideId) {
     ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
     <div class="ornament-card ${clsOf(c)}" style="max-width:520px;" id="mm-game-${slideId}"></div>`;
   queueVexRender(() => mmDeal(slideId));
+  return el;
+}
+
+/* ── PAIR LINK ── "짝꿍 잇기": all cards face up (no memory load). Top row
+   = notes on a staff, bottom row = where they're pressed. The leftmost
+   open note is pre-selected; tap its place card. A match slides the place
+   card under its note; a miss plays the tapped spot and says what it is.
+   Rounds fade the open-string rails ('all' → 'faint' → 'none'); a round
+   with kind 'same' pairs open strings with the lower string's 4th finger. */
+const PL_STATE = {};
+function plFreq(s, semi) { return 440 * Math.pow(2, (STRING_OPEN_MIDI[s] + semi - 69) / 12); }
+function plLoad(sid) {
+  const st = PL_STATE[sid];
+  const r = st.rounds[st.cur];
+  let tops = [], bots = [];
+  if (r.kind === 'same') {
+    (r.strings || ['D', 'A', 'E']).forEach((s, k) => {
+      const lower = { A: 'D', E: 'A', D: 'G' }[s];
+      const name = GUIDE_NAME[s];
+      tops.push({ pair: k, kind: 'place', text: `${s}현 개방`, label: name, freq: plFreq(s, 0) });
+      bots.push({ pair: k, text: `${lower}현 4번`, label: name, freq: plFreq(lower, 7) });
+    });
+  } else {
+    const pool = (r.pool || []).filter(p => !(r.always || []).includes(p));
+    const picks = (r.always || []).slice();
+    while (picks.length < (r.pairs || 4) && pool.length) picks.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
+    for (let i = picks.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [picks[i], picks[j]] = [picks[j], picks[i]]; }
+    picks.forEach((pos, k) => {
+      const n = wtAnalyze([[pos]], st.key)[0];
+      const fp = firstPosition(n.freq);
+      const key = /#/.test(n.label) && n.letter === 'd' ? `${fp.s}${fp.f}+` : `${fp.s}${fp.f}`;
+      tops.push({ pair: k, kind: 'note', pos, label: n.label, freq: n.freq, n, place: fkCardText(key) });
+      bots.push({ pair: k, text: fkCardText(key), label: n.label, freq: n.freq });
+    });
+  }
+  for (let i = bots.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [bots[i], bots[j]] = [bots[j], bots[i]]; }
+  Object.assign(st, { tops, bots, matched: [], sel: 0, miss: {}, wrong: null, msg: '' });
+  plRender(sid);
+}
+function plStart(sid) { const st = PL_STATE[sid]; Object.assign(st, { cur: 0, misses: 0, done: false }); plLoad(sid); }
+function plRender(sid) {
+  const st = PL_STATE[sid];
+  const box = document.getElementById(`pl-game-${sid}`);
+  if (!st || !box) return;
+  if (st.done) {
+    box.innerHTML = `<div style="text-align:center;font-family:'Jua',sans-serif;">
+        <div style="font-size:20px;margin:12px 0 4px;">짝꿍을 모두 이었어요!</div>
+        <div style="font-size:14.5px;">${st.rounds.length}판 · 틀린 횟수 ${st.misses}번</div></div>
+      <div style="text-align:center;margin-top:12px;"><button class="btn btn-${st.cls}" style="font-size:13px;padding:7px 16px;" onclick="plStart('${sid}')">처음부터 다시 하기</button></div>`;
+    return;
+  }
+  const r = st.rounds[st.cur];
+  const cols = st.tops.length;
+  const allDone = st.matched.length === cols;
+  // bottom row: a matched place card sits under its note; the rest fill the gaps in order
+  const slots = new Array(cols).fill(null);
+  st.matched.forEach(k => { slots[k] = st.bots.findIndex(b => b.pair === st.tops[k].pair); });
+  const free = st.bots.map((_, i) => i).filter(i => !slots.includes(i));
+  for (let c = 0; c < cols; c++) if (slots[c] == null) slots[c] = free.shift();
+  const isSame = r.kind === 'same';
+  const top = st.tops.map((c, i) => {
+    const got = st.matched.includes(i), on = !got && st.sel === i;
+    return `<button onclick="plPick('${sid}',${i})" style="height:${isSame ? 62 : 92}px;border-radius:12px;cursor:pointer;padding:2px;min-width:0;
+        border:3px solid ${got ? '#2E8A5A' : on ? st.color : 'var(--border, #DDD)'};background:${got ? '#EAF6EE' : '#FFF'};
+        ${on ? `box-shadow:0 0 0 3px ${st.color}33;` : ''}">
+      ${c.kind === 'note' ? `<div id="pl-n-${sid}-${i}"></div>`
+        : `<div style="font-family:'Jua',sans-serif;font-size:15px;color:var(--text);">${c.text}</div>`}
+    </button>`;
+  }).join('');
+  const links = slots.map((_, c) => `<div style="text-align:center;height:14px;line-height:14px;font-size:14px;color:#2E8A5A;font-weight:bold;">${st.matched.includes(c) ? '│' : ''}</div>`).join('');
+  const bot = slots.map((bi, c) => {
+    const b = st.bots[bi];
+    const got = st.matched.includes(c) && st.tops[c].pair === b.pair;
+    const bad = st.wrong === bi;
+    return `<button onclick="plPlace('${sid}',${bi})" ${got ? 'disabled' : ''} style="height:58px;border-radius:12px;cursor:${got ? 'default' : 'pointer'};padding:2px;min-width:0;
+        border:3px solid ${got ? '#2E8A5A' : bad ? '#B0413E' : st.color};background:${got ? '#EAF6EE' : bad ? '#FBEAEA' : '#FFF'};
+        font-family:'Jua',sans-serif;font-size:14px;line-height:1.25;color:var(--text);white-space:pre-line;">${b.text}</button>`;
+  }).join('');
+  const guide = isSame ? '위 카드와 <b>같은 소리</b>가 나는 자리를 아래에서 골라요!'
+    : '<b>파란 테두리 음표</b>를 짚는 자리를 아래에서 골라요! 다른 음표를 먼저 눌러도 돼요.';
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--text-mid);margin-bottom:6px;">
+      <span>${st.cur + 1} / ${st.rounds.length}판 · ${r.label || ''}</span><span>이은 짝 ${st.matched.length} / ${cols}</span></div>
+    <div style="display:grid;grid-template-columns:repeat(${cols},minmax(0,1fr));gap:7px;">${top}</div>
+    <div style="display:grid;grid-template-columns:repeat(${cols},minmax(0,1fr));gap:7px;">${links}</div>
+    <div style="display:grid;grid-template-columns:repeat(${cols},minmax(0,1fr));gap:7px;">${bot}</div>
+    <div class="ornament-korean" style="text-align:center;margin-top:8px;min-height:40px;font-size:13px;">${st.msg || guide}</div>
+    ${allDone ? `<div style="text-align:center;margin-top:4px;"><button class="btn btn-${st.cls}" style="font-size:13px;padding:7px 16px;" onclick="plNext('${sid}')">${st.cur >= st.rounds.length - 1 ? '결과 보기' : '다음 판 ▶'}</button></div>` : ''}`;
+  const op = r.guides === 'faint' ? 0.5 : r.guides === 'none' ? 0 : 1;
+  st.tops.forEach((c, i) => {
+    if (c.kind !== 'note') return;
+    renderSingleNote(`pl-n-${sid}-${i}`, c.pos, st.key, st.matched.includes(i) ? '#2E8A5A' : '#1F1E1B',
+      { width: 120, maxWidth: 100, rails: ['E', 'A', 'D'].map(s => ({ s, opacity: op })) });
+  });
+}
+function plPick(sid, i) {
+  const st = PL_STATE[sid];
+  if (st.matched.includes(i)) { playFingerNote(st.tops[i].freq); return; }
+  st.sel = i; st.wrong = null; st.msg = '';
+  plRender(sid);
+}
+function plPlace(sid, bi) {
+  const st = PL_STATE[sid];
+  const i = st.sel;
+  if (i == null || st.matched.includes(i)) return;
+  const t = st.tops[i], b = st.bots[bi];
+  const isSame = st.rounds[st.cur].kind === 'same';
+  if (t.pair === b.pair) {
+    st.matched.push(i); st.wrong = null;
+    playFingerNote(t.freq);
+    st.msg = isSame
+      ? `<b style="color:#2E8A5A;">짝꿍!</b> ${t.text}과 ${b.text}, 둘 다 <b>${ieyo(t.label + ' 소리')}</b>. 자리는 달라도 소리는 같아요.`
+      : `<b style="color:#2E8A5A;">짝꿍!</b> <b>${eunNeun(t.label)}</b> ${b.text.includes('\n') ? b.text.replace('\n', ', ') + '요' : ieyo(b.text)}${t.n && t.n.ruleful ? `<br>${t.n.why}` : ''}`;
+    const next = st.tops.findIndex((_, k) => !st.matched.includes(k));
+    st.sel = next < 0 ? null : next;
+  } else {
+    st.misses++; st.wrong = bi;
+    st.miss[i] = (st.miss[i] || 0) + 1;
+    playFingerNote(b.freq);
+    const what = `${b.text.replace('\n', ', ')} 자리는 <b>${ieyo(b.label + ' 소리')}</b>`;
+    if (isSame) st.msg = `${what}. ${t.text}${hasBatchim(t.text) ? '은' : '는'} <b>${t.label}</b> 소리! 다시 골라봐요.`;
+    else st.msg = `${what}. 이 음표는 <b>${t.label}</b>!` +
+      (st.miss[i] >= 2 ? `<br>힌트: ${fkCount(null, t.n)}` : ' 길잡이에서 세어봐요.');
+  }
+  plRender(sid);
+}
+function plNext(sid) {
+  const st = PL_STATE[sid];
+  if (st.cur >= st.rounds.length - 1) { st.done = true; plRender(sid); return; }
+  st.cur++; plLoad(sid);
+}
+function buildPairLink(s, meta, slideId) {
+  const c = s.color || 'a';
+  const el = document.createElement('div');
+  el.className = 'slide';
+  PL_STATE[slideId] = { key: s.key || 'G', rounds: s.rounds || [], color: colorOf(c, meta), cls: clsOf(c) };
+  el.innerHTML = `
+    <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
+    ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
+    <div class="ornament-card ${clsOf(c)}" style="max-width:540px;" id="pl-game-${slideId}"></div>`;
+  queueVexRender(() => plStart(slideId));
   return el;
 }
 
@@ -8138,6 +8296,7 @@ function loadLesson(data) {
     else if (s.type === 'video_guess') el = buildVideoGuess(s, meta, sid);
     else if (s.type === 'fingering_check') el = buildFingeringCheck(s, meta, sid);
     else if (s.type === 'memory_match') el = buildMemoryMatch(s, meta, sid);
+    else if (s.type === 'pair_link') el = buildPairLink(s, meta, sid);
     else if (s.type === 'card_write') el = buildCardWrite(s, meta, sid);
     else if (s.type === 'video_feature')   el = buildVideoFeature(s, meta, sid);
     else return;

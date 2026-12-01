@@ -5234,6 +5234,368 @@ function buildMemoryMatch(s, meta, slideId) {
   return el;
 }
 
+/* ── SLUR FEEL ── two games about how a slur *sounds*, not how it's
+   written. A "sound shape" (volume along the bow) is drawn for every
+   slur: smooth = one flat band, 꾹꾹 (press) = a bump at each new note,
+   뚝뚝 (gap) = a break before each new note. The same envelope drives the
+   synth, so what's drawn is exactly what's heard. */
+function slurEnv(style, n, x) {
+  const L = 1 / n, k = Math.min(n - 1, Math.floor(x / L)), u = (x - k * L) / L;
+  let v = 1;
+  if (style === 'press') v = 0.5 + 0.5 * Math.exp(-u * 7);
+  if (style === 'gap' && k < n - 1 && u > 0.8) v = 0;
+  const edge = Math.min(1, x / 0.04, (1 - x) / 0.04);
+  return Math.max(0, v * edge);
+}
+function slurFreqs(notes, key) { return wtAnalyze([notes], key).map(n => n.freq); }
+function playSlur(freqs, style, onEnd) {
+  const ctx = getAudioCtx();
+  const n = freqs.length, dur = n * 0.6, t0 = ctx.currentTime + 0.05;
+  const osc = ctx.createOscillator(), g = ctx.createGain();
+  osc.connect(g); g.connect(ctx.destination);
+  osc.setPeriodicWave(getViolinWave(ctx));
+  freqs.forEach((f, i) => osc.frequency.setValueAtTime(f, t0 + i * dur / n));
+  g.gain.setValueAtTime(0, t0);
+  const steps = 120;
+  for (let i = 1; i <= steps; i++) g.gain.linearRampToValueAtTime(0.3 * slurEnv(style, n, i / steps), t0 + dur * i / steps);
+  osc.start(t0); osc.stop(t0 + dur + 0.05);
+  if (onEnd) setTimeout(onEnd, (dur + 0.1) * 1000);
+  return dur;
+}
+/* sound-shape picture: pts = [{x 0..1, v 0..~1.2}], n notes, labels under */
+function slurShapeSvg(pts, n, color, labels, stops, maxW) {
+  const W = 300, H = 64, base = 46, top = 8;
+  const y = v => base - Math.min(1.25, v) / 1.25 * (base - top);
+  let d = '';
+  if (pts.length) {
+    d = `M ${pts[0].x * W} ${base} ` + pts.map(p => `L ${(p.x * W).toFixed(1)} ${y(p.v).toFixed(1)}`).join(' ') + ` L ${pts[pts.length - 1].x * W} ${base} Z`;
+  }
+  const lines = [], labs = [];
+  for (let i = 0; i < n; i++) {
+    if (i) lines.push(`<line x1="${i / n * W}" y1="${top - 4}" x2="${i / n * W}" y2="${base}" stroke="#B8B5AE" stroke-dasharray="3 3"/>`);
+    if (labels) labs.push(`<text x="${(i + 0.5) / n * W}" y="${H - 2}" text-anchor="middle" font-size="12" fill="#6A675F" font-family="Jua, sans-serif">${labels[i]}</text>`);
+  }
+  const st = (stops || []).map(x => `<circle cx="${x * W}" cy="${base}" r="5" fill="#B0413E"/>`).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:${maxW || 360}px;height:auto;display:block;margin:0 auto;">
+    <line x1="0" y1="${base}" x2="${W}" y2="${base}" stroke="#D8D5CE"/>
+    ${lines.join('')}<path d="${d}" fill="${color}55" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>${st}${labs.join('')}</svg>`;
+}
+function slurEnvPts(style, n) {
+  const pts = [];
+  for (let i = 0; i <= 150; i++) pts.push({ x: i / 150, v: slurEnv(style, n, i / 150) });
+  return pts;
+}
+/* a short staff with a slur arc over all its notes; `active` = note in red */
+function renderSlurStaff(id, notes, key, active) {
+  const container = document.getElementById(id);
+  if (!container) return;
+  container.innerHTML = '';
+  const { Renderer, Stave, StaveNote, Voice, Formatter, Accidental, Curve } = Vex.Flow;
+  const W = 96 + Object.keys(WT_KEY_ACC[key] || {}).length * 11 + notes.length * 56, H = 150;
+  const renderer = new Renderer(container, Renderer.Backends.SVG);
+  renderer.resize(W, H);
+  const ctx = renderer.getContext();
+  const stave = new Stave(4, 30, W - 10);
+  stave.addClef('treble');
+  if (key !== 'C') stave.addKeySignature(key);
+  ctx.setFillStyle('#3A3833'); ctx.setStrokeStyle('#3A3833');
+  stave.setContext(ctx).draw();
+  // one stem direction for the whole group (by average height), so the
+  // slur can sit on the note-head side without crossing a stem
+  const lines = notes.map(spec => new StaveNote({ keys: [spec.split(':')[0]], duration: 'q' }).getKeyProps()[0].line);
+  const dir = lines.reduce((a, b) => a + b, 0) / lines.length >= 3 ? -1 : 1;
+  const vn = notes.map((spec, i) => {
+    const [p, acc] = spec.split(':');
+    const sn = new StaveNote({ keys: [p], duration: 'q', stem_direction: dir });
+    if (acc) sn.addModifier(new Accidental(acc), 0);
+    const col = i === active ? '#B0413E' : '#1F1E1B';
+    sn.setStyle({ fillStyle: col, strokeStyle: col });
+    return sn;
+  });
+  const voice = new Voice({ num_beats: notes.length, beat_value: 4 }).addTickables(vn);
+  new Formatter().joinVoices([voice]).formatToStave([voice], stave);
+  voice.draw(ctx, stave);
+  if (vn.length > 1) {
+    new Curve(vn[0], vn[vn.length - 1], { thickness: 2.5, cps: [{ x: 0, y: 14 }, { x: 0, y: 14 }] }).setContext(ctx).draw();
+  }
+  const svg = container.querySelector('svg');
+  if (svg) {
+    const bb = svg.getBBox();
+    const top = Math.floor(bb.y - 6), realH = Math.ceil(bb.height + 12);
+    svg.setAttribute('height', realH);
+    svg.setAttribute('viewBox', `0 ${top} ${W} ${realH}`);
+    svg.style.cssText = `width:100%;max-width:${W}px;height:auto;display:block;margin:0 auto;`;
+  }
+}
+const SLUR_STYLE = {
+  smooth: { name: '매끈한 슬러', why: '활이 쉬지 않고 같은 빠르기로 쭉 가요. 음이 바뀌어도 소리 띠가 평평해요.' },
+  press: { name: '꾹꾹 슬러', why: '음이 바뀔 때마다 활을 꾹 눌렀어요. 소리 띠가 음마다 불룩 튀어나와요.' },
+  gap: { name: '뚝뚝 슬러', why: '음이 바뀔 때마다 활이 잠깐 멈췄어요. 소리 띠가 음 사이에서 끊겨요.' }
+};
+
+/* slur_listen: hear 보보's slur, judge 매끈 or 울퉁불퉁 */
+const SL_STATE = {};
+function slRender(sid) {
+  const st = SL_STATE[sid];
+  const box = document.getElementById(`sl-game-${sid}`);
+  if (!st || !box) return;
+  const btn = (label, on, cls) => `<button class="btn ${cls || ''}" style="font-size:13.5px;padding:8px 16px;" onclick="${on}">${label}</button>`;
+  if (st.phase === 'demo') {
+    const n = st.demo.length;
+    box.innerHTML = `
+      <div class="ornament-korean" style="text-align:center;font-size:14px;margin-bottom:4px;">먼저 세 가지 슬러를 들어봐요. 그림은 <b>소리 띠</b>예요. 소리가 클수록 띠가 높아요.</div>
+      <div id="sl-staff-${sid}"></div>
+      ${['smooth', 'press', 'gap'].map(k => `
+        <div style="display:flex;align-items:center;gap:8px;margin:5px 0;">
+          <button class="btn ${k === 'smooth' ? 'btn-' + st.cls : ''}" style="font-size:13px;padding:7px 10px;min-width:112px;" onclick="slDemo('${sid}','${k}')">${SLUR_STYLE[k].name}</button>
+          <div style="flex:1;min-width:0;">${slurShapeSvg(slurEnvPts(k, n), n, k === 'smooth' ? '#2E8A5A' : '#B0413E', null, null, 220)}</div>
+        </div>`).join('')}
+      <div class="ornament-korean" style="text-align:center;font-size:13px;margin-top:4px;min-height:20px;">${st.msg || '버튼을 눌러 소리를 비교해봐요.'}</div>
+      <div style="text-align:center;margin-top:6px;">${btn('게임 시작!', `slGo('${sid}')`, 'btn-' + st.cls)}</div>`;
+    renderSlurStaff(`sl-staff-${sid}`, st.demo, st.key, -1);
+    return;
+  }
+  if (st.phase === 'done') {
+    box.innerHTML = `<div style="text-align:center;font-family:'Jua',sans-serif;">
+        <div style="font-size:20px;margin:12px 0 4px;">보보의 슬러 심사 끝!</div>
+        <div style="font-size:15px;">${st.rounds.length}문제 중 ${st.score}개 맞혔어요</div>
+        <div style="font-size:13.5px;margin-top:8px;color:var(--text-mid);">내 슬러는 어떤 소리일까요? 연주할 때 귀 기울여 들어봐요.</div></div>
+      <div style="text-align:center;margin-top:12px;">${btn('다시 하기', `slGo('${sid}')`, 'btn-' + st.cls)}</div>`;
+    return;
+  }
+  const r = st.rounds[st.cur];
+  const n = r.notes.length;
+  const labels = wtAnalyze([r.notes], st.key).map(x => x.label);
+  const good = r.style === 'smooth';
+  let fb = '';
+  if (st.answer != null) {
+    const right = (st.answer === 'smooth') === good;
+    fb = `<div class="ornament-korean" style="text-align:center;font-size:14px;margin-top:4px;">
+        ${right ? '<b style="color:#2E8A5A;">맞았어요!</b>' : '<b style="color:#B0413E;">아쉬워요!</b>'}
+        이건 <b>${SLUR_STYLE[r.style].name}</b>였어요. ${SLUR_STYLE[r.style].why}</div>
+      ${slurShapeSvg(slurEnvPts(r.style, n), n, good ? '#2E8A5A' : '#B0413E', labels)}
+      <div style="display:flex;justify-content:center;flex-wrap:wrap;gap:6px;margin-top:6px;">
+        ${good ? '' : btn('매끈한 슬러로 들어보기', `slPlay('${sid}','smooth')`)}
+        ${btn(st.cur >= st.rounds.length - 1 ? '결과 보기' : '다음 ▶', `slNext('${sid}')`, 'btn-' + st.cls)}
+      </div>`;
+  }
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--text-mid);"><span>${st.cur + 1} / ${st.rounds.length}</span><span>맞힌 개수 ${st.score}</span></div>
+    <div id="sl-staff-${sid}"></div>
+    <div style="text-align:center;margin:4px 0 8px;">${btn('보보의 슬러 듣기', `slPlay('${sid}')`, 'btn-' + st.cls)}</div>
+    ${st.answer == null ? `
+      <div class="ornament-korean" style="text-align:center;font-size:14px;">${st.heard ? '보보의 슬러는 어땠나요?' : '먼저 보보의 슬러를 들어봐요.'}</div>
+      <div style="display:flex;justify-content:center;gap:10px;margin-top:8px;">
+        <button class="btn" ${st.heard ? '' : 'disabled'} style="font-size:15px;padding:10px 20px;" onclick="slAnswer('${sid}','smooth')">매끈해요</button>
+        <button class="btn" ${st.heard ? '' : 'disabled'} style="font-size:15px;padding:10px 20px;" onclick="slAnswer('${sid}','bumpy')">울퉁불퉁해요</button>
+      </div>` : fb}`;
+  renderSlurStaff(`sl-staff-${sid}`, r.notes, st.key, -1);
+}
+function slDemo(sid, style) {
+  const st = SL_STATE[sid];
+  st.msg = `<b>${SLUR_STYLE[style].name}</b> — ${SLUR_STYLE[style].why}`;
+  slRender(sid);
+  playSlur(slurFreqs(st.demo, st.key), style);
+}
+function slGo(sid) { Object.assign(SL_STATE[sid], { phase: 'play', cur: 0, score: 0, answer: null, heard: false }); slRender(sid); }
+function slPlay(sid, style) {
+  const st = SL_STATE[sid], r = st.rounds[st.cur];
+  playSlur(slurFreqs(r.notes, st.key), style || r.style);
+  if (!st.heard) { st.heard = true; slRender(sid); }
+}
+function slAnswer(sid, a) {
+  const st = SL_STATE[sid], r = st.rounds[st.cur];
+  st.answer = a;
+  if ((a === 'smooth') === (r.style === 'smooth')) st.score++;
+  slRender(sid);
+}
+function slNext(sid) {
+  const st = SL_STATE[sid];
+  if (st.cur >= st.rounds.length - 1) { st.phase = 'done'; slRender(sid); return; }
+  Object.assign(st, { cur: st.cur + 1, answer: null, heard: false });
+  slRender(sid);
+}
+function buildSlurListen(s, meta, slideId) {
+  const c = s.color || 'a';
+  const el = document.createElement('div');
+  el.className = 'slide';
+  SL_STATE[slideId] = { key: s.key || 'G', demo: s.demo || ['g/4', 'a/4', 'b/4'], rounds: s.rounds || [], phase: 'demo', msg: '', color: colorOf(c, meta), cls: clsOf(c) };
+  el.innerHTML = `
+    <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
+    ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
+    <div class="ornament-card ${clsOf(c)}" style="max-width:560px;" id="sl-game-${slideId}"></div>`;
+  queueVexRender(() => slRender(slideId));
+  return el;
+}
+
+/* bow_drag: drag the "bow" along a track; the notes of the slur change by
+   themselves as the bow travels (like the left-hand fingers), volume
+   follows the drag speed, and stopping silences it. The trace becomes the
+   child's own sound shape, scored for stops and speed evenness. */
+const BD_STATE = {};
+function bdIdeal(n) { return 1 / (n * 0.8); } // track fraction per second
+function bdRender(sid) {
+  const st = BD_STATE[sid];
+  const box = document.getElementById(`bd-game-${sid}`);
+  if (!st || !box) return;
+  if (st.done) {
+    const total = st.stars.reduce((a, b) => a + b, 0);
+    box.innerHTML = `<div style="text-align:center;font-family:'Jua',sans-serif;">
+        <div style="font-size:20px;margin:12px 0 4px;">한 활로 쭉, 모두 끝!</div>
+        <div style="font-size:22px;color:#C9A017;">${'★'.repeat(total)}<span style="color:#D8D5CE;">${'★'.repeat(st.rounds.length * 3 - total)}</span></div>
+        <div style="font-size:14px;margin-top:4px;">매끈 별 ${total} / ${st.rounds.length * 3}개</div></div>
+      <div style="text-align:center;margin-top:12px;"><button class="btn btn-${st.cls}" style="font-size:13px;padding:7px 16px;" onclick="bdStart('${sid}')">처음부터 다시 하기</button></div>`;
+    return;
+  }
+  const r = st.rounds[st.cur];
+  const n = r.notes.length, down = r.dir !== 'up';
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--text-mid);">
+      <span>${st.cur + 1} / ${st.rounds.length}판 · ${n}음 슬러</span><span>별 ${st.stars.reduce((a, b) => a + b, 0)}개</span></div>
+    <div id="bd-staff-${sid}"></div>
+    <div style="text-align:center;font-family:'Jua',sans-serif;font-size:15px;margin:2px 0 4px;color:${st.color};">${down ? '다운보우 &nbsp;→' : '←&nbsp; 업보우'}</div>
+    <div id="bd-track-${sid}" style="position:relative;height:56px;border-radius:28px;background:#F3EFE6;border:2px solid #D8D5CE;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;margin:0 6px;">
+      <div style="position:absolute;left:28px;right:28px;top:26px;height:4px;border-radius:2px;background:#8A6A3E;"></div>
+      ${Array.from({ length: n - 1 }, (_, i) => `<div style="position:absolute;top:10px;bottom:10px;width:0;border-left:2px dashed #CFC8BA;left:calc(28px + (100% - 56px) * ${(down ? i + 1 : n - 1 - i) / n});"></div>`).join('')}
+      <div id="bd-hand-${sid}" style="position:absolute;top:6px;width:44px;height:44px;border-radius:50%;background:${st.color};box-shadow:0 2px 6px #0003;left:calc(6px + (100% - 56px) * ${down === !!st.result ? 1 : 0});display:flex;align-items:center;justify-content:center;color:#FFF;font-family:'Jua',sans-serif;font-size:13px;pointer-events:none;">활</div>
+    </div>
+    <div id="bd-shape-${sid}" style="margin-top:6px;">${slurShapeSvg([], n, st.color, st.labels)}</div>
+    <div id="bd-msg-${sid}" class="ornament-korean" style="text-align:center;font-size:13.5px;min-height:40px;margin-top:2px;">${st.msg || `동그라미 <b>활</b>을 꾹 잡고 ${down ? '오른쪽' : '왼쪽'} 끝까지 <b>천천히, 쉬지 말고</b> 쭉 끌어요. 음은 저절로 바뀌어요!`}</div>
+    <div style="display:flex;justify-content:center;gap:6px;margin-top:4px;" id="bd-btns-${sid}">${st.result ? `
+      <button class="btn" style="font-size:13px;padding:7px 14px;" onclick="bdRetry('${sid}')">다시 해보기</button>
+      <button class="btn btn-${st.cls}" style="font-size:13px;padding:7px 14px;" onclick="bdNext('${sid}')">${st.cur >= st.rounds.length - 1 ? '결과 보기' : '다음 ▶'}</button>` : ''}</div>`;
+  renderSlurStaff(`bd-staff-${sid}`, r.notes, st.key, -1);
+  if (st.result) document.getElementById(`bd-shape-${sid}`).innerHTML = slurShapeSvg(st.pts, n, st.result.stars === 3 ? '#2E8A5A' : st.color, st.labels, st.stopXs);
+  const tr = document.getElementById(`bd-track-${sid}`);
+  tr.addEventListener('pointerdown', e => bdDown(sid, e));
+  tr.addEventListener('pointermove', e => bdMove(sid, e));
+  tr.addEventListener('pointerup', e => bdUp(sid, e));
+  tr.addEventListener('pointercancel', e => bdUp(sid, e));
+}
+function bdLoad(sid) {
+  const st = BD_STATE[sid], r = st.rounds[st.cur];
+  const info = wtAnalyze([r.notes], st.key);
+  Object.assign(st, { labels: info.map(x => x.label), freqs: info.map(x => x.freq), msg: '', result: null, pts: [], stopXs: [], active: false });
+  bdRender(sid);
+}
+function bdStart(sid) { Object.assign(BD_STATE[sid], { cur: 0, stars: [], done: false }); bdLoad(sid); }
+function bdRetry(sid) { bdLoad(sid); }
+function bdNext(sid) {
+  const st = BD_STATE[sid];
+  st.stars[st.cur] = Math.max(st.stars[st.cur] || 0, st.result ? st.result.stars : 0);
+  if (st.cur >= st.rounds.length - 1) { st.done = true; bdRender(sid); return; }
+  st.cur++; bdLoad(sid);
+}
+function bdProgress(sid, e) {
+  const st = BD_STATE[sid], r = st.rounds[st.cur];
+  const tr = document.getElementById(`bd-track-${sid}`);
+  const rc = tr.getBoundingClientRect();
+  const f = Math.max(0, Math.min(1, (e.clientX - rc.left - 28) / (rc.width - 56)));
+  return r.dir === 'up' ? 1 - f : f;
+}
+function bdDown(sid, e) {
+  const st = BD_STATE[sid];
+  if (st.active || st.result) return;
+  const p = bdProgress(sid, e);
+  if (p > 0.15) { st.msg = '활은 <b>시작 끝</b>에서부터 잡아요! 동그라미를 눌러요.'; document.getElementById(`bd-msg-${sid}`).innerHTML = st.msg; return; }
+  try { e.currentTarget.setPointerCapture(e.pointerId); } catch (_) {}
+  const ctx = getAudioCtx();
+  const osc = ctx.createOscillator(), g = ctx.createGain();
+  osc.connect(g); g.connect(ctx.destination);
+  osc.setPeriodicWave(getViolinWave(ctx));
+  osc.frequency.value = st.freqs[0];
+  g.gain.value = 0;
+  osc.start();
+  const now = performance.now();
+  Object.assign(st, { active: true, osc, g, p: 0, hist: [{ t: now, p: 0 }], t0: now, pts: [], stopXs: [], stopped: false, slowSince: null, note: 0 });
+  bdHand(sid, 0);
+  const tick = () => {
+    if (!st.active) return;
+    const t = performance.now();
+    st.hist.push({ t, p: st.p });
+    while (st.hist.length > 2 && t - st.hist[1].t > 150) st.hist.shift();
+    const h0 = st.hist[0], dt = (t - h0.t) / 1000;
+    const ratio = dt > 0.05 ? (st.p - h0.p) / dt / bdIdeal(st.freqs.length) : 0;
+    st.g.gain.setTargetAtTime(0.3 * Math.min(1, ratio), getAudioCtx().currentTime, 0.03);
+    if (t - st.t0 > 250) {
+      st.pts.push({ x: st.p, v: Math.min(1.25, ratio) });
+      if (ratio < 0.15) {
+        if (st.slowSince == null) st.slowSince = t;
+        else if (t - st.slowSince > 220 && !st.stopped) { st.stopped = true; st.stopXs.push(st.p); }
+      } else { st.slowSince = null; st.stopped = false; }
+    }
+    const sh = document.getElementById(`bd-shape-${sid}`);
+    if (sh) sh.innerHTML = slurShapeSvg(st.pts, st.freqs.length, st.color, st.labels, st.stopXs);
+  };
+  st.raf = setInterval(tick, 40);
+}
+function bdHand(sid, p) {
+  const st = BD_STATE[sid], r = st.rounds[st.cur];
+  const h = document.getElementById(`bd-hand-${sid}`);
+  if (h) h.style.left = `calc(6px + (100% - 56px) * ${r.dir === 'up' ? 1 - p : p})`;
+}
+function bdMove(sid, e) {
+  const st = BD_STATE[sid];
+  if (!st.active) return;
+  const p = Math.max(st.p, bdProgress(sid, e)); // the bow only travels forward
+  st.p = p;
+  bdHand(sid, p);
+  const n = st.freqs.length, k = Math.min(n - 1, Math.floor(p * n));
+  if (k !== st.note) {
+    st.note = k;
+    st.osc.frequency.setTargetAtTime(st.freqs[k], getAudioCtx().currentTime, 0.008);
+    renderSlurStaff(`bd-staff-${sid}`, st.rounds[st.cur].notes, st.key, k);
+  }
+  if (p >= 0.98) bdFinish(sid, true);
+}
+function bdUp(sid) {
+  const st = BD_STATE[sid];
+  if (st.active) bdFinish(sid, st.p >= 0.95);
+}
+function bdFinish(sid, reached) {
+  const st = BD_STATE[sid];
+  st.active = false;
+  clearInterval(st.raf);
+  const ctx = getAudioCtx();
+  st.g.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
+  st.osc.stop(ctx.currentTime + 0.4);
+  if (!reached) {
+    st.msg = '활이 끝까지 가기 전에 손을 뗐어요. 슬러는 <b>끝까지 한 활</b>이에요! 다시 해봐요.';
+    st.pts = []; st.stopXs = [];
+    bdRender(sid);
+    return;
+  }
+  const n = st.freqs.length;
+  const T = (performance.now() - st.t0) / 1000;
+  const mid = st.pts.filter(q => q.x > 0.06 && q.x < 0.94).map(q => q.v);
+  const mean = mid.reduce((a, b) => a + b, 0) / Math.max(1, mid.length);
+  const sd = Math.sqrt(mid.reduce((a, b) => a + (b - mean) * (b - mean), 0) / Math.max(1, mid.length));
+  const cv = mean > 0 && mid.length >= 4 ? sd / mean : 0;
+  const tooFast = T < n * 0.8 * 0.45;
+  const stops = st.stopXs.length;
+  const stars = stops === 0 && !tooFast && cv < 0.5 ? 3 : stops === 0 && !tooFast ? 2 : 1;
+  st.result = { stars, stops, cv, T };
+  st.stars[st.cur] = Math.max(st.stars[st.cur] || 0, stars);
+  const s3 = `<span style="color:#C9A017;font-size:18px;">${'★'.repeat(stars)}</span><span style="color:#D8D5CE;font-size:18px;">${'★'.repeat(3 - stars)}</span>`;
+  st.msg = s3 + '<br>' + (tooFast ? '너무 빨리 지나갔어요. 음 하나하나를 들으면서 <b>천천히</b> 쭉~'
+    : stops ? `활이 <b>${stops}번 멈췄어요</b>(빨간 점). 음이 바뀌어도 활은 계속 가요!`
+    : stars === 3 ? '<b style="color:#2E8A5A;">매끈한 슬러!</b> 소리 띠가 평평하게 쭉 이어졌어요.'
+    : '안 멈췄어요! 이번엔 <b>활 빠르기를 똑같이</b> 해서 소리 띠를 평평하게 만들어봐요.');
+  bdRender(sid);
+}
+function buildBowDrag(s, meta, slideId) {
+  const c = s.color || 'a';
+  const el = document.createElement('div');
+  el.className = 'slide';
+  BD_STATE[slideId] = { key: s.key || 'G', rounds: s.rounds || [], color: colorOf(c, meta), cls: clsOf(c) };
+  el.innerHTML = `
+    <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
+    ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
+    <div class="ornament-card ${clsOf(c)}" style="max-width:560px;" id="bd-game-${slideId}"></div>`;
+  queueVexRender(() => bdStart(slideId));
+  return el;
+}
+
 /* ── PAIR LINK ── "짝꿍 잇기": all cards face up (no memory load). Top row
    = notes on a staff, bottom row = where they're pressed. The leftmost
    open note is pre-selected; tap its place card. A match slides the place
@@ -8297,6 +8659,8 @@ function loadLesson(data) {
     else if (s.type === 'fingering_check') el = buildFingeringCheck(s, meta, sid);
     else if (s.type === 'memory_match') el = buildMemoryMatch(s, meta, sid);
     else if (s.type === 'pair_link') el = buildPairLink(s, meta, sid);
+    else if (s.type === 'slur_listen') el = buildSlurListen(s, meta, sid);
+    else if (s.type === 'bow_drag') el = buildBowDrag(s, meta, sid);
     else if (s.type === 'card_write') el = buildCardWrite(s, meta, sid);
     else if (s.type === 'video_feature')   el = buildVideoFeature(s, meta, sid);
     else return;

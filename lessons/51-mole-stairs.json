@@ -1,7 +1,7 @@
 {
   "meta": {
     "id": "51-mole-stairs",
-    "title": "현 동네 두더지와 길잡이 계단",
+    "title": "현 아파트와 길잡이 계단",
     "subject": "음악",
     "grade": "초등 1학년",
     "color_a": "#2E7A5A",
@@ -12,7 +12,7 @@
     "color_b_dark": "#3E1E5A",
     "color_a_border": "#A0D4B8",
     "color_b_border": "#C8A8E0",
-    "result_message": "음표를 보면 어느 현 동네인지, 길잡이에서 몇 칸인지 셀 수 있어요!"
+    "result_message": "음표를 보면 어느 현 집 몇 번 방에 사는지, 길잡이에서 몇 칸인지 셀 수 있어요!"
   },
   "slides": [
     {
@@ -27,60 +27,30 @@
       "color": "a"
     },
     {
-      "type": "string_mole",
-      "title": "현 동네 두더지 잡기",
-      "subtitle": "부르는 현 동네에 사는 음표만 톡 잡아요",
+      "type": "string_house",
+      "title": "현 아파트에 음표 이사 보내기",
+      "subtitle": "음표가 어느 집, 몇 번 방에 살까요? 방 번호 = 손가락 번호",
       "key": "G",
-      "slots": 6,
-      "pool": [
-        "d/4",
-        "e/4",
-        "f/4",
-        "g/4",
-        "a/4",
-        "b/4",
-        "c/5",
-        "d/5",
-        "e/5",
-        "f/5",
-        "g/5",
-        "a/5"
-      ],
       "rounds": [
         {
-          "label": "동네 색 진하게",
-          "zones": "all",
-          "targets": [
-            "A"
-          ],
-          "goal": 5
+          "label": "D현 집 채우기",
+          "house": "D",
+          "rails": "all"
         },
         {
-          "label": "동네 색 흐리게",
-          "zones": "faint",
-          "targets": [
-            "D"
-          ],
-          "goal": 5
+          "label": "A현 집 채우기",
+          "house": "A",
+          "rails": "all"
         },
         {
-          "label": "동네 색 없이",
-          "zones": "none",
-          "targets": [
-            "E"
-          ],
-          "goal": 5
+          "label": "E현 집 채우기",
+          "house": "E",
+          "rails": "faint"
         },
         {
-          "label": "동네가 바뀌어요",
-          "zones": "none",
-          "targets": [
-            "A",
-            "D",
-            "E"
-          ],
-          "switch": 2,
-          "goal": 6
+          "label": "섞어서 다시 이사",
+          "count": 6,
+          "rails": "none"
         }
       ],
       "color": "a"
@@ -106,14 +76,14 @@
     {
       "type": "quiz",
       "title": "퀴즈 타임!",
-      "subtitle": "현 동네와 계단, 기억나요?",
+      "subtitle": "현 아파트와 계단, 기억나요?",
       "questions": [
         {
-          "q": "오선 셋째 줄의 시는 어느 현 동네에 살까요?",
+          "q": "오선 셋째 줄의 시는 어느 집에 살까요?",
           "options": [
-            "D현 동네",
-            "A현 동네",
-            "E현 동네"
+            "D현 집",
+            "A현 집",
+            "E현 집"
           ],
           "answer": 1
         },

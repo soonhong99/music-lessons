@@ -5477,6 +5477,144 @@ function buildStringMole(s, meta, slideId) {
   return el;
 }
 
+/* ── STRING HOUSE ── "현 아파트에 음표 이사 보내기": one house per string,
+   floors = fingers (개방 at the bottom, 3번 at the top, just like climbing
+   the staff). A note appears over the rails; the child taps the floor it
+   lives on. A wrong floor says (and plays) who lives there. No timer. When
+   every house is full, the finished map stays and each house can sing. */
+const SH_STATE = {};
+const SH_HOUSES = { D: ['d/4', 'e/4', 'f/4', 'g/4'], A: ['a/4', 'b/4', 'c/5', 'd/5'], E: ['e/5', 'f/5', 'g/5', 'a/5'] };
+function shRender(sid) {
+  const st = SH_STATE[sid];
+  const box = document.getElementById(`sh-game-${sid}`);
+  if (!st || !box) return;
+  const r = st.rounds[st.cur];
+  const allDone = st.done;
+  const houses = Object.keys(SH_HOUSES).map(s => {
+    const active = !allDone && (r.house ? r.house === s : true);
+    const floors = SH_HOUSES[s].map((pos, f) => {
+      const k = `${s}${f}`, who = st.filled[k];
+      const wrong = st.wrongKey === k;
+      const info = st.info[k];
+      return `<button onclick="shTap('${sid}','${s}',${f})" ${active && !who ? '' : (allDone ? '' : 'disabled')}
+          style="display:flex;align-items:center;justify-content:space-between;height:36px;margin:0;padding:0 8px;border:0;border-top:1.5px solid ${GUIDE_COLOR[s]}55;
+          background:${who ? '#EAF6EE' : wrong ? '#FBEAEA' : '#FFF'};cursor:${active && !who ? 'pointer' : 'default'};font-family:'Jua',sans-serif;width:100%;">
+          <span style="font-size:11px;color:${GUIDE_COLOR[s]};">${f === 0 ? '개방' : f + '번'}</span>
+          <span style="font-size:15px;color:${who ? '#2E8A5A' : wrong ? '#B0413E' : '#C8C4BA'};">${who || wrong ? info.label : '·'}</span>
+        </button>`;
+    }).reverse().join('');
+    return `<div style="flex:1 1 0;min-width:0;max-width:130px;opacity:${active || allDone ? 1 : 0.45};">
+        <div style="height:22px;background:${GUIDE_COLOR[s]};clip-path:polygon(50% 0,100% 100%,0 100%);"></div>
+        <div style="border:2.5px solid ${GUIDE_COLOR[s]};border-top:0;border-radius:0 0 8px 8px;overflow:hidden;">${floors}</div>
+        ${allDone ? `<button class="btn" style="font-size:12px;padding:4px 8px;margin-top:5px;width:100%;color:${GUIDE_COLOR[s]};" onclick="shSing('${sid}','${s}')">${s}현 집 노래</button>`
+          : `<div style="text-align:center;font-family:'Jua',sans-serif;font-size:13px;color:${GUIDE_COLOR[s]};margin-top:3px;">${s}현 집</div>`}
+      </div>`;
+  }).join('');
+  const op = r.rails === 'faint' ? 0.5 : r.rails === 'none' ? 0 : 1;
+  const left = allDone
+    ? `<div style="font-family:'Jua',sans-serif;font-size:17px;text-align:center;line-height:1.5;">현 아파트 지도 완성!</div>
+       <div style="font-size:13px;text-align:center;color:var(--text-mid);margin-top:4px;">집을 눌러 가족 노래를 들어봐요</div>`
+    : `<div style="font-size:12px;color:var(--text-mid);text-align:center;">이사 올 음표</div><div id="sh-note-${sid}"></div>`;
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--text-mid);">
+      <span>${allDone ? '완성' : `${st.cur + 1} / ${st.rounds.length}판 · ${r.label || ''}`}</span><span>헛걸음 ${st.misses}번</span></div>
+    <div style="display:flex;align-items:flex-end;gap:12px;margin-top:6px;">
+      <div style="flex:0 0 150px;">${left}</div>
+      <div style="flex:1;display:flex;gap:8px;justify-content:center;min-width:0;">${houses}</div>
+    </div>
+    <div class="ornament-korean" style="text-align:center;font-size:14px;min-height:42px;margin-top:8px;">${st.msg}</div>
+    <div style="text-align:center;margin-top:2px;">${st.roundDone && !allDone
+      ? `<button class="btn btn-${st.cls}" style="font-size:13px;padding:7px 16px;" onclick="shNext('${sid}')">${st.cur >= st.rounds.length - 1 ? '지도 완성하기' : '다음 판 ▶'}</button>`
+      : allDone ? `<button class="btn" style="font-size:12.5px;padding:6px 14px;" onclick="shStart('${sid}')">처음부터 다시 하기</button>` : ''}</div>`;
+  if (!allDone && st.target) renderSingleNote(`sh-note-${sid}`, st.target.pos, st.key, st.roundDone ? '#2E8A5A' : '#1F1E1B',
+    { width: 140, maxWidth: 150, rails: ['E', 'A', 'D'].map(s => ({ s, opacity: op })) });
+}
+function shPick(sid) {
+  const st = SH_STATE[sid];
+  const k = st.queue.shift();
+  if (!k) { st.target = st.target; st.roundDone = true; return false; }
+  st.target = { key: k, pos: SH_HOUSES[k[0]][+k[1]], ...st.info[k] };
+  st.tries = 0;
+  return true;
+}
+function shLoad(sid) {
+  const st = SH_STATE[sid], r = st.rounds[st.cur];
+  let keys = [];
+  if (r.house) keys = [0, 1, 2, 3].map(f => `${r.house}${f}`);
+  else {
+    keys = Object.keys(SH_HOUSES).flatMap(s => [0, 1, 2, 3].map(f => `${s}${f}`)).sort(() => Math.random() - 0.5).slice(0, r.count || 6);
+    keys.forEach(k => delete st.filled[k]);
+  }
+  if (r.shuffle !== false) keys.sort(() => Math.random() - 0.5);
+  Object.assign(st, { queue: keys, roundDone: false, wrongKey: null });
+  shPick(sid);
+  st.msg = r.house
+    ? `이번엔 <b style="color:${GUIDE_COLOR[r.house]};">${r.house}현 집</b>에 이사 와요. 음표가 몇 층(몇 번 방)에 살지 눌러요!`
+    : '이번엔 <b>세 집 중 어디로 갈지</b>도 골라요! 비운 방에 다시 이사 보내요.';
+  shRender(sid);
+}
+function shStart(sid) {
+  const st = SH_STATE[sid];
+  Object.assign(st, { cur: 0, misses: 0, filled: {}, done: false });
+  shLoad(sid);
+}
+function shTap(sid, s, f) {
+  const st = SH_STATE[sid];
+  const k = `${s}${f}`;
+  if (st.done) { playFingerNote(st.info[k].freq); return; }
+  if (st.roundDone || st.filled[k]) return;
+  const t = st.target, info = st.info[k];
+  if (k === t.key) {
+    st.filled[k] = info.label; st.wrongKey = null;
+    playFingerNote(info.freq);
+    let extra = '';
+    if (s === 'D' && f === 2) extra = ' 파#이라 2번 손가락을 3번에 붙여요.';
+    if (s === 'A' && f === 2) extra = ' 2번 손가락을 1번에 붙여요.';
+    if (s === 'E' && f === 2) extra = ' 2번 손가락을 1번에 붙여요.';
+    st.msg = `<b style="color:#2E8A5A;">이사 완료!</b> ${eunNeun(info.label)} <b>${s}현 집 ${f === 0 ? '개방' : f + '번'} 방</b>에 살아요.${extra}`;
+    if (!shPick(sid)) {
+      st.roundDone = true;
+      const r = st.rounds[st.cur];
+      if (r.house) st.msg += `<br><b>${s}현 집 가족:</b> ${SH_HOUSES[s].map((_, i) => st.info[`${s}${i}`].label).join(' · ')}`;
+      else st.msg += '<br>모두 제자리를 찾았어요!';
+    }
+  } else {
+    st.misses++; st.tries++;
+    st.wrongKey = k;
+    playFingerNote(info.freq);
+    st.msg = `여기는 <b>${info.label}</b> 방이에요. 소리가 다르죠? 이사 올 음표는 다른 방이에요.`;
+    if (st.tries >= 2) st.msg += `<br>힌트: ${fkCount(null, wtAnalyze([[t.pos]], st.key)[0])}`;
+  }
+  shRender(sid);
+}
+function shNext(sid) {
+  const st = SH_STATE[sid];
+  if (st.cur >= st.rounds.length - 1) {
+    st.done = true;
+    st.msg = '<b>D현 집</b>엔 레·미·파#·솔, <b>A현 집</b>엔 라·시·도·레, <b>E현 집</b>엔 미·파#·솔·라가 살아요.<br>아래층부터 차례로 = 길잡이에서 한 칸씩 올라가요.';
+    shRender(sid); return;
+  }
+  st.cur++; shLoad(sid);
+}
+function shSing(sid, s) {
+  const st = SH_STATE[sid];
+  SH_HOUSES[s].forEach((_, f) => setTimeout(() => playFingerNote(st.info[`${s}${f}`].freq), f * 480));
+}
+function buildStringHouse(s, meta, slideId) {
+  const c = s.color || 'a';
+  const el = document.createElement('div');
+  el.className = 'slide';
+  const key = s.key || 'G', info = {};
+  Object.keys(SH_HOUSES).forEach(h => wtAnalyze([SH_HOUSES[h]], key).forEach((n, f) => { info[`${h}${f}`] = n; }));
+  SH_STATE[slideId] = { key, info, rounds: s.rounds || [], color: colorOf(c, meta), cls: clsOf(c) };
+  el.innerHTML = `
+    <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
+    ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
+    <div class="ornament-card ${clsOf(c)}" style="max-width:640px;" id="sh-game-${slideId}"></div>`;
+  queueVexRender(() => shStart(slideId));
+  return el;
+}
+
 /* ── GUIDE STAIRS ── "길잡이 계단 오르기": pick the rail to start from, then
    climb one line/space at a time; every step sounds and its finger number
    (개방, 1번, 2번 …) is written above it — 칸 수 = 손가락 번호. The child
@@ -9010,6 +9148,7 @@ function loadLesson(data) {
     else if (s.type === 'pair_link') el = buildPairLink(s, meta, sid);
     else if (s.type === 'guide_place') el = buildGuidePlace(s, meta, sid);
     else if (s.type === 'string_mole') el = buildStringMole(s, meta, sid);
+    else if (s.type === 'string_house') el = buildStringHouse(s, meta, sid);
     else if (s.type === 'guide_stairs') el = buildGuideStairs(s, meta, sid);
     else if (s.type === 'slur_listen') el = buildSlurListen(s, meta, sid);
     else if (s.type === 'bow_drag') el = buildBowDrag(s, meta, sid);

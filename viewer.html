@@ -5234,6 +5234,355 @@ function buildMemoryMatch(s, meta, slideId) {
   return el;
 }
 
+/* ── GUIDE PLACE ── warm-up: the child puts the open-string rails on an
+   empty staff from memory ("레는 어디?" → tap the space below the staff). */
+const GP_STATE = {};
+function gpRender(sid) {
+  const st = GP_STATE[sid];
+  const box = document.getElementById(`gp-game-${sid}`);
+  if (!st || !box) return;
+  const done = st.i >= st.order.length;
+  const ghosts = st.order.slice(0, st.i).map(s => ({ pos: GUIDE_POS[s], color: GUIDE_COLOR[s], label: `${s}현 ${GUIDE_NAME[s]}`, opacity: 1 }));
+  if (st.show) ghosts.push({ pos: GUIDE_POS[st.show], color: GUIDE_COLOR[st.show], label: GUIDE_NAME[st.show], opacity: 1, blink: true });
+  const s = st.order[st.i];
+  box.innerHTML = `
+    <div class="ornament-korean" style="text-align:center;font-size:15px;min-height:24px;">${done
+      ? '<b style="color:#2E8A5A;">길잡이를 모두 놓았어요!</b> 이 길잡이로 게임을 해봐요.'
+      : `<b style="color:${GUIDE_COLOR[s]};">${s}현 길잡이 ${GUIDE_NAME[s]}</b>${hasBatchim(GUIDE_NAME[s]) ? '은' : '는'} 어디에 있을까요? 오선을 눌러요.`}</div>
+    <div id="gp-staff-${sid}"></div>
+    <div class="ornament-korean" style="text-align:center;font-size:13px;min-height:22px;">${st.msg}</div>
+    <div style="text-align:center;margin-top:4px;">${done ? `<button class="btn" style="font-size:13px;padding:6px 14px;" onclick="gpStart('${sid}')">다시 놓아보기</button>` : ''}</div>`;
+  renderTapStaff(`gp-staff-${sid}`, { key: st.key, ghosts, onTap: done ? null : 'gpTap', sid, maxWidth: 320 });
+}
+function gpStart(sid) { Object.assign(GP_STATE[sid], { i: 0, msg: '', show: null }); gpRender(sid); }
+function gpTap(sid, pos) {
+  const st = GP_STATE[sid], s = st.order[st.i];
+  if (pos === GUIDE_POS[s]) {
+    playFingerNote(noteInfo(pos, 'C').freq);
+    st.msg = `딩동! ${s}현 길잡이는 <b>${GUIDE_PLACE[pos]}</b>이에요.`;
+    st.i++; st.show = null;
+  } else {
+    st.show = s;
+    st.msg = `거기는 ${ieyo(noteInfo(pos, 'C').label)}. 깜빡이는 자리가 <b>${GUIDE_NAME[s]}</b>, <b>${GUIDE_PLACE[GUIDE_POS[s]]}</b>${hasBatchim(GUIDE_PLACE[GUIDE_POS[s]]) ? '이에요' : '예요'}. 그 자리를 눌러요!`;
+  }
+  gpRender(sid);
+}
+function buildGuidePlace(s, meta, slideId) {
+  const c = s.color || 'a';
+  const el = document.createElement('div');
+  el.className = 'slide';
+  GP_STATE[slideId] = { key: s.key || 'C', order: s.order || ['D', 'A', 'E'], cls: clsOf(c) };
+  el.innerHTML = `
+    <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
+    ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
+    <div class="ornament-card ${clsOf(c)}" style="max-width:520px;" id="gp-game-${slideId}"></div>`;
+  queueVexRender(() => gpStart(slideId));
+  return el;
+}
+
+/* ── STRING MOLE ── "현 동네 두더지 잡기": the staff is split into string
+   neighbourhoods (from one rail up to just below the next). Notes pop up
+   in random slots; tap only the ones living in the called neighbourhood.
+   Rounds fade the coloured bands; a wrong tap flashes them back briefly. */
+const SM_STATE = {};
+const SM_ZONE = { D: [-1, 2], A: [3, 6], E: [7, 11] }; // steps (0 = bottom line e/4)
+function smZoneOf(step) { return Object.keys(SM_ZONE).find(s => step >= SM_ZONE[s][0] && step <= SM_ZONE[s][1]); }
+function smDraw(sid) {
+  const st = SM_STATE[sid];
+  const id = `sm-staff-${sid}`;
+  const container = document.getElementById(id);
+  if (!container) return;
+  container.innerHTML = '';
+  const { Renderer, Stave, StaveNote, Voice, Formatter, Accidental, GhostNote } = Vex.Flow;
+  const slots = st.slots.length, W = 120 + slots * 62 + 46, H = 190;
+  const renderer = new Renderer(container, Renderer.Backends.SVG);
+  renderer.resize(W, H);
+  const ctx = renderer.getContext();
+  const stave = new Stave(4, 52, W - 56);
+  stave.addClef('treble');
+  if (st.key !== 'C') stave.addKeySignature(st.key);
+  const bottomY = stave.getYForLine(4), yOf = step => bottomY - step * 5;
+  const r = st.rounds[st.cur] || {};
+  const op = performance.now() < st.flashUntil ? 1 : r.zones === 'faint' ? 0.45 : r.zones === 'none' ? 0 : 1;
+  const x0 = stave.getNoteStartX() - 8, x1 = stave.getX() + stave.getWidth();
+  if (op > 0) Object.keys(SM_ZONE).forEach(s => {
+    const [lo, hi] = SM_ZONE[s];
+    const target = s === st.target;
+    ctx.save();
+    if (target) {
+      ctx.setFillStyle(GUIDE_COLOR[s] + (op >= 1 ? '30' : '16'));
+      ctx.fillRect(x0, yOf(hi + 0.5), x1 - x0, (hi - lo + 1) * 5);
+    }
+    ctx.setFillStyle(GUIDE_COLOR[s] + (op >= 1 ? '80' : '40'));
+    ctx.fillRect(x0, yOf(lo) - 1, x1 - x0, 2);
+    ctx.setFillStyle(GUIDE_COLOR[s]);
+    ctx.setFont('Jua, sans-serif', 10, 'normal');
+    if (op >= 1) ctx.fillText(target ? `${s}현 동네` : `${s} ${GUIDE_NAME[s]}`, x1 + 3, target ? yOf((lo + hi) / 2) + 3.5 : yOf(lo) + 3.5);
+    ctx.restore();
+  });
+  ctx.setFillStyle('#3A3833'); ctx.setStrokeStyle('#3A3833');
+  stave.setContext(ctx).draw();
+  const ticks = st.slots.map(m => {
+    if (!m) return new GhostNote({ duration: 'q' });
+    const [p, acc] = m.pos.split(':');
+    const vn = new StaveNote({ keys: [p], duration: 'q', auto_stem: true });
+    if (acc) vn.addModifier(new Accidental(acc), 0);
+    const col = m.hit === 'ok' ? '#2E8A5A' : m.hit === 'bad' ? '#B0413E' : '#1F1E1B';
+    vn.setStyle({ fillStyle: col, strokeStyle: col });
+    return vn;
+  });
+  const voice = new Voice({ num_beats: slots, beat_value: 4 }).setStrict(false).addTickables(ticks);
+  new Formatter().joinVoices([voice]).formatToStave([voice], stave);
+  voice.draw(ctx, stave);
+  const svg = container.querySelector('svg');
+  ticks.forEach((vn, i) => {
+    const m = st.slots[i];
+    if (!m) return;
+    const x = vn.getAbsoluteX() + 6, y = vn.getYs()[0];
+    if (m.hit) {
+      ctx.save(); ctx.setStrokeStyle(m.hit === 'ok' ? '#2E8A5A' : '#B0413E'); ctx.setLineWidth(2.5);
+      ctx.beginPath(); ctx.arc(x, y, 13, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+      return;
+    }
+    const rc = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    rc.setAttribute('x', x - 26); rc.setAttribute('y', y - 30); rc.setAttribute('width', 52); rc.setAttribute('height', 60);
+    rc.setAttribute('fill', 'transparent'); rc.setAttribute('stroke', 'none'); rc.style.cursor = 'pointer';
+    rc.setAttribute('onpointerdown', `smTap('${sid}',${i},${m.id})`);
+    svg.appendChild(rc);
+  });
+  svg.setAttribute('viewBox', `0 10 ${W} ${H - 25}`);
+  svg.style.cssText = `width:100%;max-width:${Math.round(W * 1.3)}px;height:auto;display:block;margin:0 auto;touch-action:manipulation;`;
+}
+function smRender(sid) {
+  const st = SM_STATE[sid];
+  const box = document.getElementById(`sm-game-${sid}`);
+  if (!st || !box) return;
+  if (st.phase === 'done') {
+    box.innerHTML = `<div style="text-align:center;font-family:'Jua',sans-serif;">
+        <div style="font-size:20px;margin:12px 0 4px;">두더지를 모두 잡았어요!</div>
+        <div style="font-size:14.5px;">${st.rounds.length}판 · 잘못 잡은 두더지 ${st.wrongTotal}마리</div></div>
+      <div style="text-align:center;margin-top:12px;"><button class="btn btn-${st.cls}" style="font-size:13px;padding:7px 16px;" onclick="smStart('${sid}')">처음부터 다시 하기</button></div>`;
+    return;
+  }
+  const r = st.rounds[st.cur];
+  const head = `<div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--text-mid);">
+      <span>${st.cur + 1} / ${st.rounds.length}판 · ${r.label || ''}</span><span>잡은 두더지 ${st.caught} / ${r.goal || 6}</span></div>`;
+  const call = `<div style="text-align:center;font-family:'Jua',sans-serif;font-size:19px;margin:2px 0;">
+      <span style="color:${GUIDE_COLOR[st.target]};">${st.target}현 동네</span> 친구만 잡아요!</div>`;
+  if (st.phase === 'ready' || st.phase === 'clear') {
+    box.innerHTML = `${head}${call}
+      <div class="ornament-korean" style="text-align:center;font-size:13.5px;margin:6px 0;">${st.phase === 'clear'
+        ? `<b style="color:#2E8A5A;">${st.cur + 1}판 성공!</b> 잘못 잡은 두더지 ${st.wrong}마리`
+        : `${st.target}현 동네는 <b>${st.target} 길잡이(${GUIDE_NAME[st.target]})부터 다음 길잡이 바로 아래까지</b>예요. ${r.zones === 'none' ? '이번엔 동네 색이 없어요. 길잡이를 떠올려요!' : r.zones === 'faint' ? '동네 색이 흐려졌어요.' : ''}${r.switch ? ' 동네 이름이 중간에 바뀌니 잘 봐요!' : ''}`}</div>
+      <div id="sm-staff-${sid}"></div>
+      <div style="text-align:center;margin-top:6px;">${st.phase === 'clear'
+        ? `<button class="btn btn-${st.cls}" style="font-size:14px;padding:8px 18px;" onclick="smNext('${sid}')">${st.cur >= st.rounds.length - 1 ? '결과 보기' : '다음 판 ▶'}</button>`
+        : `<button class="btn btn-${st.cls}" style="font-size:14px;padding:8px 18px;" onclick="smGo('${sid}')">시작!</button>`}</div>`;
+    smDraw(sid);
+    return;
+  }
+  box.innerHTML = `${head}${call}<div id="sm-staff-${sid}"></div>
+    <div id="sm-msg-${sid}" class="ornament-korean" style="text-align:center;font-size:13.5px;min-height:40px;">${st.msg}</div>`;
+  smDraw(sid);
+}
+function smLoad(sid) {
+  const st = SM_STATE[sid], r = st.rounds[st.cur];
+  Object.assign(st, { phase: 'ready', target: (r.targets || ['A'])[0], tIdx: 0, caught: 0, wrong: 0, msg: '',
+    slots: new Array(st.slotCount).fill(null), flashUntil: 0 });
+  smRender(sid);
+}
+function smStart(sid) { Object.assign(SM_STATE[sid], { cur: 0, wrongTotal: 0 }); smLoad(sid); }
+function smGo(sid) {
+  const st = SM_STATE[sid];
+  st.phase = 'play'; st.msg = '음표 두더지를 톡 눌러 잡아요!';
+  st.lastSpawn = 0;
+  clearInterval(st.timer);
+  st.timer = setInterval(() => smTick(sid), 100);
+  smRender(sid);
+}
+function smTick(sid) {
+  const st = SM_STATE[sid];
+  if (st.phase !== 'play' || !document.getElementById(`sm-staff-${sid}`)) return;
+  const r = st.rounds[st.cur], now = performance.now();
+  const life = r.life || 2600, every = r.every || 650;
+  let changed = false;
+  st.slots.forEach((m, i) => {
+    if (m && now - m.t > (m.hit ? 450 : life)) { st.slots[i] = null; changed = true; }
+  });
+  if (now - st.lastSpawn > every) {
+    const free = st.slots.map((m, i) => m ? -1 : i).filter(i => i >= 0);
+    if (free.length) {
+      const live = st.slots.filter(m => m && !m.hit);
+      const needTarget = !live.some(m => m.zone === st.target);
+      const inZone = st.pool.filter(p => smZoneOf(posToStep(p)) === st.target);
+      const outZone = st.pool.filter(p => smZoneOf(posToStep(p)) !== st.target);
+      const src = needTarget || Math.random() < 0.5 ? inZone : outZone;
+      const pos = src[Math.floor(Math.random() * src.length)];
+      const i = free[Math.floor(Math.random() * free.length)];
+      st.slots[i] = { pos, zone: smZoneOf(posToStep(pos)), t: now, id: ++st.seq };
+      st.lastSpawn = now; changed = true;
+    }
+  }
+  if (st.flashUntil && now > st.flashUntil) { st.flashUntil = 0; changed = true; }
+  if (changed) smDraw(sid);
+}
+function smTap(sid, i, id) {
+  const st = SM_STATE[sid];
+  const m = st.slots[i];
+  if (st.phase !== 'play' || !m || m.id !== id || m.hit) return;
+  const info = noteInfo(m.pos, st.key);
+  m.t = performance.now();
+  if (m.zone === st.target) {
+    m.hit = 'ok'; st.caught++;
+    playFingerNote(info.freq);
+    st.msg = `<b style="color:#2E8A5A;">잡았다!</b> ${eunNeun(info.label)} ${st.target}현 ${info.f === 0 ? '개방' : info.f + '번'}`;
+    const r = st.rounds[st.cur], goal = r.goal || 6;
+    if (st.caught >= goal) {
+      st.phase = 'clear'; clearInterval(st.timer);
+      st.wrongTotal += st.wrong;
+      st.slots = st.slots.map(() => null);
+      smRender(sid); return;
+    }
+    const tg = r.targets || ['A'];
+    if (r.switch && tg.length > 1 && st.caught % r.switch === 0) {
+      st.tIdx = (st.tIdx + 1) % tg.length; st.target = tg[st.tIdx];
+      st.msg += `<br><b>동네가 바뀌었어요! 이제 ${st.target}현 동네!</b>`;
+      smRender(sid); return;
+    }
+  } else {
+    m.hit = 'bad'; st.wrong++;
+    playFingerNote(info.freq);
+    st.flashUntil = performance.now() + 1500;
+    st.msg = `앗! 이 ${eunNeun(info.label)} <b style="color:${GUIDE_COLOR[m.zone]};">${m.zone}현 동네</b>예요. (${m.zone}현 ${info.f === 0 ? '개방' : info.f + '번'})`;
+  }
+  const el = document.getElementById(`sm-msg-${sid}`);
+  if (el) el.innerHTML = st.msg;
+  smDraw(sid);
+}
+function smNext(sid) {
+  const st = SM_STATE[sid];
+  if (st.cur >= st.rounds.length - 1) { st.phase = 'done'; smRender(sid); return; }
+  st.cur++; smLoad(sid);
+}
+function buildStringMole(s, meta, slideId) {
+  const c = s.color || 'a';
+  const el = document.createElement('div');
+  el.className = 'slide';
+  SM_STATE[slideId] = { key: s.key || 'G', rounds: s.rounds || [], pool: s.pool || [], slotCount: s.slots || 6, seq: 0, color: colorOf(c, meta), cls: clsOf(c) };
+  el.innerHTML = `
+    <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
+    ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
+    <div class="ornament-card ${clsOf(c)}" style="max-width:720px;" id="sm-game-${slideId}"></div>`;
+  queueVexRender(() => smStart(slideId));
+  return el;
+}
+
+/* ── GUIDE STAIRS ── "길잡이 계단 오르기": pick the rail to start from, then
+   climb one line/space at a time; every step sounds and its finger number
+   (개방, 1번, 2번 …) is written above it — 칸 수 = 손가락 번호. The child
+   says "도착!" when the top step matches the note. */
+const GS_STATE = {};
+function gsRender(sid) {
+  const st = GS_STATE[sid];
+  const box = document.getElementById(`gs-game-${sid}`);
+  if (!st || !box) return;
+  if (st.done) {
+    box.innerHTML = `<div style="text-align:center;font-family:'Jua',sans-serif;">
+        <div style="font-size:20px;margin:12px 0 4px;">계단을 모두 올랐어요!</div>
+        <div style="font-size:14.5px;">${st.list.length}문제 · 실수 ${st.misses}번</div></div>
+      <div style="text-align:center;margin-top:12px;"><button class="btn btn-${st.cls}" style="font-size:13px;padding:7px 16px;" onclick="gsStart('${sid}')">다시 하기</button></div>`;
+    return;
+  }
+  const pos = st.list[st.cur], info = noteInfo(pos, st.key);
+  const climbing = st.rail != null;
+  const btn = (label, on, extra) => `<button class="btn ${extra || ''}" style="font-size:14px;padding:8px 14px;" onclick="${on}">${label}</button>`;
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--text-mid);"><span>${st.cur + 1} / ${st.list.length}</span><span>실수 ${st.misses}</span></div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;">
+      <div style="text-align:center;flex:0 0 160px;"><div style="font-size:12px;color:var(--text-mid);">찾을 음표</div><div id="gs-target-${sid}"></div></div>
+      <div style="flex:1 1 280px;min-width:0;"><div style="font-size:12px;color:var(--text-mid);text-align:center;">${climbing ? '계단' : ''}</div><div id="gs-stairs-${sid}"></div></div>
+    </div>
+    <div class="ornament-korean" style="text-align:center;font-size:14px;min-height:42px;margin-top:2px;">${st.msg || (climbing ? '한 칸씩 올라가요. 음표랑 같은 자리에 오면 <b>도착!</b>을 눌러요.' : '어느 길잡이에서 출발할까요? 음표 <b>바로 아래</b>에 있는 길잡이를 골라요.')}</div>
+    <div style="display:flex;justify-content:center;flex-wrap:wrap;gap:8px;margin-top:6px;">${st.solved
+      ? btn(st.cur >= st.list.length - 1 ? '결과 보기' : '다음 음표 ▶', `gsNext('${sid}')`, 'btn-' + st.cls)
+      : climbing
+        ? btn('한 칸 아래로', `gsStep('${sid}',-1)`) + btn('한 칸 위로', `gsStep('${sid}',1)`, 'btn-' + st.cls) + btn('도착!', `gsArrive('${sid}')`)
+        : ['D', 'A', 'E'].map(s => `<button class="btn" style="font-size:14px;padding:8px 14px;border:2px solid ${GUIDE_COLOR[s]};color:${GUIDE_COLOR[s]};" onclick="gsRail('${sid}','${s}')">${s}현 길잡이 ${GUIDE_NAME[s]}</button>`).join('')}</div>`;
+  renderSingleNote(`gs-target-${sid}`, pos, st.key, st.solved ? '#2E8A5A' : st.color,
+    { width: 130, maxWidth: 160, rails: ['E', 'A', 'D'].map(s => ({ s, opacity: 1 })) });
+  if (climbing) {
+    const base = posToStep(GUIDE_POS[st.rail]);
+    const notes = [], labels = [], colors = [];
+    for (let k = 0; k <= st.k; k++) {
+      notes.push(stepToPos(base + k));
+      labels.push(k === 0 ? '개방' : `${k}번`);
+      colors.push(k === 0 ? GUIDE_COLOR[st.rail] : k === st.k ? (st.solved ? '#2E8A5A' : '#B0413E') : '#1F1E1B');
+    }
+    renderClickStaff(`gs-stairs-${sid}`, [notes], st.key, null, { labels, colors, labelColors: colors, perNote: 44, scale: 1.25 });
+  }
+}
+function gsLoad(sid) { Object.assign(GS_STATE[sid], { rail: null, k: 0, solved: false, msg: '' }); gsRender(sid); }
+function gsStart(sid) {
+  const st = GS_STATE[sid];
+  st.list = st.pool.slice().sort(() => Math.random() - 0.5).slice(0, st.count);
+  Object.assign(st, { cur: 0, misses: 0, done: false });
+  gsLoad(sid);
+}
+function gsRail(sid, s) {
+  const st = GS_STATE[sid];
+  const pos = st.list[st.cur], step = posToStep(pos), base = posToStep(GUIDE_POS[s]);
+  if (base > step) { st.misses++; st.msg = `${s}현 길잡이 ${eunNeun(GUIDE_NAME[s])} 음표보다 <b>위</b>에 있어요. 계단은 아래에서 위로 올라가요!`; gsRender(sid); return; }
+  if (step - base > 4) { st.misses++; st.msg = `${s}현 길잡이에서는 너무 멀어요. 음표에 <b>더 가까운</b> 길잡이가 있어요!`; gsRender(sid); return; }
+  st.rail = s; st.k = 0; st.msg = '';
+  playFingerNote(noteInfo(GUIDE_POS[s], st.key).freq);
+  gsRender(sid);
+}
+function gsStep(sid, d) {
+  const st = GS_STATE[sid];
+  const k = st.k + d;
+  if (k < 0) return;
+  if (k > 4) { st.msg = '4번 손가락이 마지막 계단이에요. 음표를 다시 봐요!'; gsRender(sid); return; }
+  st.k = k; st.msg = '';
+  const pos = stepToPos(posToStep(GUIDE_POS[st.rail]) + k);
+  playFingerNote(noteInfo(pos, st.key).freq);
+  gsRender(sid);
+}
+function gsArrive(sid) {
+  const st = GS_STATE[sid];
+  const pos = st.list[st.cur], step = posToStep(pos), at = posToStep(GUIDE_POS[st.rail]) + st.k;
+  if (at !== step) {
+    st.misses++;
+    st.msg = at < step ? '아직 음표보다 <b>아래</b>예요. 한 칸씩 더 올라가요!' : '음표를 <b>지나쳤어요</b>. 한 칸 내려와요!';
+    gsRender(sid); return;
+  }
+  const info = noteInfo(pos, st.key);
+  st.solved = true;
+  playFingerNote(info.freq);
+  const where = `${st.rail}현 ${st.k === 0 ? '개방' : st.k + '번'}`;
+  let extra = '';
+  if (st.k === 2 && st.rail === info.s) extra = `<br>${info.semi === 3 ? '2번 손가락을 1번에 붙여요.' : '2번 손가락을 3번에 붙여요.'}`;
+  if (st.k === 4) extra = `<br>${info.s}현 개방이랑 같은 소리예요. 둘 다 정답!`;
+  st.msg = `<b style="color:#2E8A5A;">도착! ${ieyo(info.label)}.</b> 길잡이에서 ${st.k}칸 → <b>${where}</b>${extra}`;
+  gsRender(sid);
+}
+function gsNext(sid) {
+  const st = GS_STATE[sid];
+  if (st.cur >= st.list.length - 1) { st.done = true; gsRender(sid); return; }
+  st.cur++; gsLoad(sid);
+}
+function buildGuideStairs(s, meta, slideId) {
+  const c = s.color || 'a';
+  const el = document.createElement('div');
+  el.className = 'slide';
+  GS_STATE[slideId] = { key: s.key || 'G', pool: s.pool || [], count: s.count || 5, color: colorOf(c, meta), cls: clsOf(c) };
+  el.innerHTML = `
+    <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
+    ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
+    <div class="ornament-card ${clsOf(c)}" style="max-width:600px;" id="gs-game-${slideId}"></div>`;
+  queueVexRender(() => gsStart(slideId));
+  return el;
+}
+
 /* ── SLUR FEEL ── two games about how a slur *sounds*, not how it's
    written. A "sound shape" (volume along the bow) is drawn for every
    slur: smooth = one flat band, 꾹꾹 (press) = a bump at each new note,
@@ -8659,6 +9008,9 @@ function loadLesson(data) {
     else if (s.type === 'fingering_check') el = buildFingeringCheck(s, meta, sid);
     else if (s.type === 'memory_match') el = buildMemoryMatch(s, meta, sid);
     else if (s.type === 'pair_link') el = buildPairLink(s, meta, sid);
+    else if (s.type === 'guide_place') el = buildGuidePlace(s, meta, sid);
+    else if (s.type === 'string_mole') el = buildStringMole(s, meta, sid);
+    else if (s.type === 'guide_stairs') el = buildGuideStairs(s, meta, sid);
     else if (s.type === 'slur_listen') el = buildSlurListen(s, meta, sid);
     else if (s.type === 'bow_drag') el = buildBowDrag(s, meta, sid);
     else if (s.type === 'card_write') el = buildCardWrite(s, meta, sid);

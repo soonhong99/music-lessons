@@ -4721,7 +4721,7 @@ function renderClickStaff(id, measures, key, time, o) {
   const { Renderer, Stave, StaveNote, Voice, Formatter, Accidental } = Vex.Flow;
   const perNote = o.perNote || 64;
   const head = 66 + Object.keys(WT_KEY_ACC[key] || {}).length * 11 + (time ? 24 : 0);
-  const widths = measures.map((m, i) => (i === 0 ? head : 16) + m.length * perNote + 8);
+  const widths = measures.map((m, i) => (i === 0 ? head + (o.padStart || 0) : 16) + m.length * perNote + 8);
   const W = widths.reduce((a, b) => a + b, 0) + 10 + (o.guides ? 52 : 0), H = 160;
   const renderer = new Renderer(container, Renderer.Backends.SVG);
   renderer.resize(W, H);
@@ -4752,6 +4752,7 @@ function renderClickStaff(id, measures, key, time, o) {
     x += widths[mi];
     ctx.setFillStyle('#3A3833'); ctx.setStrokeStyle('#3A3833');
     stave.setContext(ctx).draw();
+    if (mi === 0 && o.padStart) stave.setNoteStartX(stave.getNoteStartX() + o.padStart);
     const notes = m.map(spec => {
       const [p, acc] = spec.split(':');
       const col = (o.colors && o.colors[idx]) || '#1F1E1B';
@@ -5806,6 +5807,221 @@ function buildStaffDelivery(s, meta, slideId) {
     ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
     <div class="ornament-card ${clsOf(c)}" style="max-width:640px;" id="sd-game-${slideId}"></div>`;
   queueVexRender(() => sdStart(slideId));
+  return el;
+}
+
+/* ── FINGERBOARD GRID ── shared by secret_letter and fingerboard_bingo:
+   a fingerboard-shaped table, strings D·A·E as columns, 개방 at the top
+   (the nut) down to 4번. Twin spots (D4 = A개방, A4 = E개방) sound the same
+   and both count. */
+const FB_SPOTS = { D: ['d/4', 'e/4', 'f/4', 'g/4', 'a/4'], A: ['a/4', 'b/4', 'c/5', 'd/5', 'e/5'], E: ['e/5', 'f/5', 'g/5', 'a/5', 'b/5'] };
+function fbInfo(key) {
+  const info = {};
+  Object.keys(FB_SPOTS).forEach(s => wtAnalyze([FB_SPOTS[s]], key).forEach((n, f) => { info[`${s}${f}`] = { ...n, midi: Math.round(69 + 12 * Math.log2(n.freq / 440)) }; }));
+  return info;
+}
+/* cell(k) → {text, bg, color, ring}; onTap name; enabled(k) */
+function fbGridHtml(sid, o) {
+  const head = Object.keys(FB_SPOTS).map(s => `<div style="text-align:center;font-family:'Jua',sans-serif;font-size:13px;color:${GUIDE_COLOR[s]};">${s}현</div>`).join('');
+  const rows = [0, 1, 2, 3, 4].map(f => `
+    <div style="font-family:'Jua',sans-serif;font-size:11px;color:var(--text-mid);display:flex;align-items:center;justify-content:flex-end;padding-right:4px;">${f === 0 ? '개방' : f + '번'}</div>
+    ${Object.keys(FB_SPOTS).map(s => {
+      const k = `${s}${f}`, c = o.cell(k);
+      return `<button onclick="${o.onTap}('${sid}','${k}')" ${o.enabled(k) ? '' : 'disabled'} style="height:${o.h || 38}px;min-width:0;border-radius:10px;padding:0 2px;
+        border:2px solid ${c.ring || GUIDE_COLOR[s] + '66'};background:${c.bg || '#FFF'};cursor:${o.enabled(k) ? 'pointer' : 'default'};
+        font-family:'Jua',sans-serif;font-size:${c.small ? 11 : 16}px;line-height:1.1;color:${c.color || 'var(--text)'};">${c.text}</button>`;
+    }).join('')}`).join('');
+  return `<div style="display:grid;grid-template-columns:34px repeat(3,minmax(0,1fr));gap:5px;">
+      <div></div>${head}${rows}
+    </div>
+    <div style="height:4px;margin:3px 0 0 39px;border-radius:2px;background:#C8C4BA;"></div>`;
+}
+
+/* secret_letter: a message written as notes; each note → its spot on the
+   code table → that spot's word goes into the letter. A wrong spot puts a
+   wrong (funny) word in for a moment, so the child hears and sees it. */
+const SLT_STATE = {};
+function sltRender(sid) {
+  const st = SLT_STATE[sid];
+  const box = document.getElementById(`slt-game-${sid}`);
+  if (!st || !box) return;
+  const all = st.lines.flat();
+  const words = all.map((w, i) => {
+    const got = i < st.idx, cur = i === st.idx && !st.done;
+    const wrong = cur && st.wrongWord;
+    const txt = got ? w.word : wrong ? st.wrongWord : '?';
+    return `<span style="display:inline-block;min-width:${w.word.length > 2 ? 'auto' : '30px'};padding:2px 6px;margin:2px 1px;border-bottom:3px solid ${cur ? st.color : got ? '#2E8A5A' : '#D8D5CE'};
+      color:${got ? '#1F1E1B' : wrong ? '#B0413E' : '#C8C4BA'};${w.gap ? 'margin-right:12px;' : ''}">${txt}</span>`;
+  }).join('');
+  const grid = fbGridHtml(sid, {
+    onTap: 'sltTap', h: 33,
+    enabled: () => !st.done && !st.lock,
+    cell: k => {
+      const wd = st.table[k] || '';
+      const flash = st.flash === k;
+      return { text: wd.replace(' ', '<br>'), small: wd.length > 3, bg: flash ? (st.flashOk ? '#EAF6EE' : '#FBEAEA') : '#FFF', ring: flash ? (st.flashOk ? '#2E8A5A' : '#B0413E') : null };
+    }
+  });
+  box.innerHTML = `
+    <div style="text-align:center;font-family:'Jua',sans-serif;font-size:20px;line-height:1.35;margin-bottom:2px;">${words}</div>
+    <div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;justify-content:center;">
+      <div style="flex:1 1 380px;min-width:0;">
+        ${st.lines.map((_, li) => `<div id="slt-staff-${sid}-${li}"></div>`).join('')}
+      </div>
+      <div style="flex:0 0 220px;">
+        <div style="text-align:center;font-size:12px;color:var(--text-mid);margin-bottom:2px;">암호표 (바이올린 지판)</div>
+        ${grid}
+      </div>
+    </div>
+    <div class="ornament-korean" style="text-align:center;font-size:14px;min-height:38px;margin-top:2px;">${st.msg}${st.done ? ` <button class="btn" style="font-size:12px;padding:4px 10px;margin-left:6px;" onclick="sltStart('${sid}')">다시 풀기</button>` : ''}</div>`;
+  let base = 0;
+  st.lines.forEach((ln, li) => {
+    const labels = ln.map((w, j) => base + j < st.idx ? w.word.replace(' ', '\n') : '');
+    const colors = ln.map((_, j) => base + j === st.idx && !st.done ? st.color : base + j < st.idx ? '#2E8A5A' : '#1F1E1B');
+    const lv = st.rails[li] || 'all';
+    const op = st.showRails ? 1 : lv === 'faint' ? 0.45 : lv === 'none' ? 0 : 1;
+    renderClickStaff(`slt-staff-${sid}-${li}`, [ln.map(w => w.pos)], st.key, null, {
+      labels, labelColors: colors.map(c => c === '#1F1E1B' ? '#6A675F' : c), colors, perNote: 50, scale: 0.85, padStart: 14,
+      guides: ['E', 'A', 'D'].map(s => ({ s, opacity: op }))
+    });
+    base += ln.length;
+  });
+}
+function sltStart(sid) {
+  Object.assign(SLT_STATE[sid], { idx: 0, misses: 0, tries: 0, done: false, lock: false, wrongWord: null, flash: null, showRails: false,
+    msg: '비밀 편지가 음표로 쓰여 있어요! <b>파란 음표</b>를 짚는 자리를 암호표에서 눌러 글자를 찾아요.' });
+  sltRender(sid);
+}
+function sltTap(sid, k) {
+  const st = SLT_STATE[sid];
+  if (st.done || st.lock) return;
+  const w = st.lines.flat()[st.idx];
+  const n = wtAnalyze([[w.pos]], st.key)[0];
+  const want = Math.round(69 + 12 * Math.log2(n.freq / 440));
+  const spot = st.info[k];
+  playFingerNote(spot.freq);
+  if (spot.midi === want) {
+    st.idx++; st.tries = 0; st.flash = k; st.flashOk = true; st.wrongWord = null; st.showRails = false;
+    const twin = Object.keys(st.info).find(x => x !== k && st.info[x].midi === want);
+    st.msg = `<b style="color:#2E8A5A;">'${w.word}'</b> — ${k[0]}현 ${k[1] === '0' ? '개방' : k[1] + '번'}, ${ieyo(n.label)}.` +
+      (twin ? ` (${twin[0]}현 ${twin[1] === '0' ? '개방' : twin[1] + '번'}도 같은 소리라 같은 글자예요!)` : '') +
+      (k === 'E4' ? ' 덧줄 위 칸 시는 <b>E현 4번</b>!' : '');
+    if (st.idx >= st.lines.flat().length) {
+      st.done = true;
+      st.msg = '<b style="font-size:17px;color:#2E8A5A;">비밀 편지를 다 풀었어요!</b> 위의 편지를 소리 내어 읽어봐요.';
+    }
+  } else {
+    st.misses++; st.tries++;
+    st.flash = k; st.flashOk = false;
+    st.wrongWord = st.table[k];
+    st.msg = `어? '<b style="color:#B0413E;">${st.table[k]}</b>'? 편지가 이상해졌어요! 그 자리는 ${ieyo(spot.label)}.` +
+      (st.tries >= 2 ? `<br>힌트: ${fkCount(null, n)}` : ' 길잡이에서 다시 세어봐요.');
+    if (st.tries >= 2) st.showRails = true;
+    st.lock = true;
+    setTimeout(() => { st.lock = false; st.wrongWord = null; st.flash = null; sltRender(sid); }, 1300);
+  }
+  sltRender(sid);
+}
+function buildSecretLetter(s, meta, slideId) {
+  const c = s.color || 'a';
+  const key = s.key || 'G';
+  const el = document.createElement('div');
+  el.className = 'slide';
+  SLT_STATE[slideId] = { key, info: fbInfo(key), table: s.table || {}, lines: s.lines || [], rails: s.rails || [], color: colorOf(c, meta), cls: clsOf(c) };
+  el.innerHTML = `
+    <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
+    ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
+    <div class="ornament-card ${clsOf(c)}" style="max-width:720px;" id="slt-game-${slideId}"></div>`;
+  queueVexRender(() => sltStart(slideId));
+  return el;
+}
+
+/* fingerboard_bingo: the bingo board is the fingerboard. A note is called;
+   stamp its spot. A full string (column) or a full finger row is 빙고. */
+const FBB_STATE = {};
+function fbbLines() {
+  const L = Object.keys(FB_SPOTS).map(s => ({ name: `${s}현 한 줄`, keys: [0, 1, 2, 3, 4].map(f => `${s}${f}`) }));
+  [0, 1, 2, 3, 4].forEach(f => L.push({ name: `${f === 0 ? '개방' : f + '번'} 한 줄`, keys: Object.keys(FB_SPOTS).map(s => `${s}${f}`) }));
+  return L;
+}
+function fbbRender(sid) {
+  const st = FBB_STATE[sid];
+  const box = document.getElementById(`fbb-game-${sid}`);
+  if (!st || !box) return;
+  const win = st.bingo;
+  const grid = fbGridHtml(sid, {
+    onTap: 'fbbTap', h: 40,
+    enabled: k => !win && !st.stamped[k],
+    cell: k => {
+      const on = st.stamped[k], inWin = (st.winKeys || []).includes(k), bad = st.bad === k;
+      return { text: on ? '●' : '', color: inWin ? '#C9A017' : '#2E8A5A', bg: inWin ? '#FBF3D4' : on ? '#EAF6EE' : bad ? '#FBEAEA' : '#FFF', ring: inWin ? '#C9A017' : bad ? '#B0413E' : null };
+    }
+  });
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--text-mid);"><span>부른 음표 ${st.calls}개</span><span>헛도장 ${st.misses}번</span></div>
+    <div style="display:flex;gap:16px;align-items:center;justify-content:center;flex-wrap:wrap;margin-top:4px;">
+      <div style="flex:0 0 160px;text-align:center;">
+        <div style="font-size:12px;color:var(--text-mid);">${win ? '빙고!' : '이번 음표'}</div>
+        ${win ? `<div style="font-family:'Jua',sans-serif;font-size:30px;color:#C9A017;margin:20px 0;">빙고!</div>` : `<div id="fbb-note-${sid}"></div>`}
+      </div>
+      <div style="flex:0 0 240px;">${grid}</div>
+    </div>
+    <div class="ornament-korean" style="text-align:center;font-size:14px;min-height:40px;margin-top:6px;">${st.msg}${win ? ` <button class="btn btn-${st.cls}" style="font-size:12px;padding:4px 10px;margin-left:6px;" onclick="fbbStart('${sid}')">새 판 하기</button>` : ''}</div>`;
+  if (!win) renderSingleNote(`fbb-note-${sid}`, st.call.pos, st.key, '#1F1E1B', { width: 140, maxWidth: 150, rails: ['E', 'A', 'D'].map(s => ({ s, opacity: st.rails === 'none' && !st.showRails ? 0 : 1 })) });
+}
+function fbbCall(sid) {
+  const st = FBB_STATE[sid];
+  const left = Object.keys(st.info).filter(k => !st.stamped[k] && !st.calledMidi.includes(st.info[k].midi));
+  if (!left.length) return false;
+  const k = left[Math.floor(Math.random() * left.length)];
+  st.calledMidi.push(st.info[k].midi);
+  st.call = { key: k, pos: FB_SPOTS[k[0]][+k[1]], midi: st.info[k].midi };
+  st.calls++; st.tries = 0; st.showRails = false;
+  return true;
+}
+function fbbStart(sid) {
+  const st = FBB_STATE[sid];
+  Object.assign(st, { stamped: {}, calledMidi: [], calls: 0, misses: 0, bingo: null, bad: null, lines: 0, winKeys: [],
+    msg: `음표를 짚는 자리에 도장을 쾅! <b>세로 한 줄(한 현)</b>이나 <b>가로 한 줄(같은 손가락)</b>을 ${st.goal}줄 채우면 빙고!` });
+  fbbCall(sid);
+  fbbRender(sid);
+}
+function fbbTap(sid, k) {
+  const st = FBB_STATE[sid];
+  if (st.bingo || st.stamped[k]) return;
+  const spot = st.info[k];
+  playFingerNote(spot.freq);
+  if (spot.midi === st.call.midi) {
+    st.stamped[k] = true; st.bad = null;
+    const where = x => `${x[0]}현 ${x[1] === '0' ? '개방' : x[1] + '번'}`;
+    const twin = Object.keys(st.info).find(x => x !== k && st.info[x].midi === spot.midi);
+    if (twin) st.stamped[twin] = true;
+    st.msg = `쾅! <b>${eunNeun(spot.label)} ${where(k)}</b>${k === 'E4' ? ' (덧줄 위 칸!)' : ''}${twin ? ` · ${where(twin)}도 같은 소리라 같이 쾅!` : ''}`;
+    const lines = fbbLines().filter(l => l.keys.every(x => st.stamped[x]));
+    if (lines.length > st.lines) {
+      st.lines = lines.length; st.winKeys = [...new Set(lines.flatMap(l => l.keys))];
+      st.msg += `<br><b style="color:#C9A017;">빙고! ${lines[lines.length - 1].name}</b>을 채웠어요.${st.lines < st.goal ? ` 한 줄만 더!` : ''}`;
+    }
+    if (st.lines >= st.goal) { st.bingo = { keys: st.winKeys }; st.msg = `<b style="color:#C9A017;">${st.goal}줄 빙고!</b> 음표 ${st.calls}개 만에 성공!`; }
+    else if (!fbbCall(sid)) { st.bingo = { keys: [], name: '' }; st.msg = '음표를 다 불렀어요!'; }
+  } else {
+    st.misses++; st.tries++; st.bad = k;
+    st.msg = `그 자리는 ${ieyo(spot.label)}. 이 음표랑 소리가 달라요!` + (st.tries >= 2 ? `<br>힌트: ${fkCount(null, wtAnalyze([[st.call.pos]], st.key)[0])}` : '');
+    if (st.tries >= 2) st.showRails = true;
+  }
+  fbbRender(sid);
+}
+function buildFingerboardBingo(s, meta, slideId) {
+  const c = s.color || 'a';
+  const key = s.key || 'G';
+  const el = document.createElement('div');
+  el.className = 'slide';
+  FBB_STATE[slideId] = { key, info: fbInfo(key), rails: s.rails || 'none', goal: s.goal || 2, color: colorOf(c, meta), cls: clsOf(c) };
+  el.innerHTML = `
+    <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
+    ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
+    <div class="ornament-card ${clsOf(c)}" style="max-width:600px;" id="fbb-game-${slideId}"></div>`;
+  queueVexRender(() => fbbStart(slideId));
   return el;
 }
 
@@ -9345,6 +9561,8 @@ function loadLesson(data) {
     else if (s.type === 'string_house') el = buildStringHouse(s, meta, sid);
     else if (s.type === 'twin_rooms') el = buildTwinRooms(s, meta, sid);
     else if (s.type === 'staff_delivery') el = buildStaffDelivery(s, meta, sid);
+    else if (s.type === 'secret_letter') el = buildSecretLetter(s, meta, sid);
+    else if (s.type === 'fingerboard_bingo') el = buildFingerboardBingo(s, meta, sid);
     else if (s.type === 'guide_stairs') el = buildGuideStairs(s, meta, sid);
     else if (s.type === 'slur_listen') el = buildSlurListen(s, meta, sid);
     else if (s.type === 'bow_drag') el = buildBowDrag(s, meta, sid);

@@ -1009,6 +1009,8 @@ svg.wedge { display: block; }
 .memo-fall { animation: memoFall 1.2s ease-in forwards; }
 @keyframes memoFall { 0% { opacity: 1; transform: translate(0,0); } 100% { opacity: 0; transform: translate(0,40px) rotate(25deg); } }
 @keyframes ghostBlink { 0%,100% { opacity: 1; } 50% { opacity: 0.2; } }
+@keyframes sltPop { 0% { transform: scale(1.8); opacity: 0; } 60% { transform: scale(0.9); opacity: 1; } 100% { transform: scale(1); } }
+@keyframes sltStamp { 0% { transform: rotate(-8deg) scale(2.2); opacity: 0; } 70% { transform: rotate(-8deg) scale(0.92); opacity: 1; } 100% { transform: rotate(-8deg) scale(1); opacity: 1; } }
 .ornament-detail { flex: 1; display: flex; flex-direction: column; gap: 4px; min-width: 200px; }
 .ornament-name-big { font-family: 'Jua', sans-serif; font-size: 22px; line-height: 1; }
 .ornament-card.ca .ornament-name-big { color: var(--ca-dark); }
@@ -5850,19 +5852,29 @@ function sltRender(sid) {
     const got = i < st.idx, cur = i === st.idx && !st.done;
     const wrong = cur && st.wrongWord;
     const txt = got ? w.word : wrong ? st.wrongWord : '?';
-    return `<span style="display:inline-block;min-width:${w.word.length > 2 ? 'auto' : '30px'};padding:2px 6px;margin:2px 1px;border-bottom:3px solid ${cur ? st.color : got ? '#2E8A5A' : '#D8D5CE'};
-      color:${got ? '#1F1E1B' : wrong ? '#B0413E' : '#C8C4BA'};${w.gap ? 'margin-right:12px;' : ''}">${txt}</span>`;
+    const sing = st.singIdx === i, fresh = st.fresh === i;
+    return `<span style="display:inline-block;min-width:${w.word.length > 2 ? 'auto' : '30px'};padding:2px 6px;margin:2px 1px;border-radius:6px;border-bottom:3px solid ${cur ? st.color : got ? '#2E8A5A' : '#D8D5CE'};
+      background:${sing ? '#FFE9A8' : 'transparent'};color:${got ? '#1F1E1B' : wrong ? '#B0413E' : '#C8C4BA'};${w.gap ? 'margin-right:12px;' : ''}${fresh ? 'animation:sltPop .45s ease-out;' : ''}">${txt}</span>`;
   }).join('');
   const grid = fbGridHtml(sid, {
-    onTap: 'sltTap', h: 33,
+    onTap: 'sltTap', h: st.spy ? 31 : 33,
     enabled: () => !st.done && !st.lock,
     cell: k => {
       const wd = st.table[k] || '';
       const flash = st.flash === k;
+      if (st.hidden && !flash && !st.open.has(k) && !st.done)
+        return { text: '?', bg: 'repeating-linear-gradient(45deg,#2B3A55,#2B3A55 6px,#34466A 6px,#34466A 12px)', color: '#9FB3D9', ring: '#1B2740' };
       return { text: wd.replace(' ', '<br>'), small: wd.length > 3, bg: flash ? (st.flashOk ? '#EAF6EE' : '#FBEAEA') : '#FFF', ring: flash ? (st.flashOk ? '#2E8A5A' : '#B0413E') : null };
     }
   });
-  box.innerHTML = `
+  const stars = st.misses <= 1 ? 3 : st.misses <= 4 ? 2 : 1;
+  const starRow = [1, 2, 3].map(i => `<svg width="18" height="18" viewBox="0 0 24 24" style="vertical-align:-4px;"><path d="M12 2l2.9 6.6 7.1.6-5.4 4.7 1.6 7L12 17.3 5.8 20.9l1.6-7L2 9.2l7.1-.6z" fill="${i <= stars ? '#E8B931' : '#DDD8CC'}"/></svg>`).join('');
+  const spyHead = st.spy ? `<div style="display:flex;justify-content:space-between;align-items:center;font-family:'Jua',sans-serif;font-size:12.5px;color:#2B3A55;margin-bottom:2px;">
+      <span style="letter-spacing:1px;">${st.spy}</span>
+      <span style="display:flex;align-items:center;gap:8px;">${st.done ? `<span style="display:inline-block;border:2px solid #B0413E;color:#B0413E;border-radius:6px;padding:0 8px;font-size:14px;line-height:20px;animation:sltStamp .5s ease-out forwards;">기밀 해제</span><span>${starRow}</span>` : `틀린 횟수 ${st.misses}번`}</span></div>` : '';
+  const stamp = '';
+  box.style.position = 'relative';
+  box.innerHTML = `${spyHead}${stamp}
     <div style="text-align:center;font-family:'Jua',sans-serif;font-size:20px;line-height:1.35;margin-bottom:2px;">${words}</div>
     <div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;justify-content:center;">
       <div style="flex:1 1 380px;min-width:0;">
@@ -5873,11 +5885,11 @@ function sltRender(sid) {
         ${grid}
       </div>
     </div>
-    <div class="ornament-korean" style="text-align:center;font-size:14px;min-height:38px;margin-top:2px;">${st.msg}${st.done ? ` <button class="btn" style="font-size:12px;padding:4px 10px;margin-left:6px;" onclick="sltStart('${sid}')">다시 풀기</button>` : ''}</div>`;
+    <div class="ornament-korean" style="text-align:center;font-size:14px;min-height:38px;margin-top:2px;">${st.msg}${st.done ? `${st.sing ? ` <button class="btn btn-${st.cls}" style="font-size:12px;padding:4px 10px;margin-left:6px;" onclick="sltSing('${sid}')">편지 노래 듣기</button>` : ''} <button class="btn" style="font-size:12px;padding:4px 10px;margin-left:6px;" onclick="sltStart('${sid}')">다시 풀기</button>` : ''}</div>`;
   let base = 0;
   st.lines.forEach((ln, li) => {
     const labels = ln.map((w, j) => base + j < st.idx ? w.word.replace(' ', '\n') : '');
-    const colors = ln.map((_, j) => base + j === st.idx && !st.done ? st.color : base + j < st.idx ? '#2E8A5A' : '#1F1E1B');
+    const colors = ln.map((_, j) => base + j === st.singIdx ? '#D08A00' : base + j === st.idx && !st.done ? st.color : base + j < st.idx ? '#2E8A5A' : '#1F1E1B');
     const lv = st.rails[li] || 'all';
     const op = st.showRails ? 1 : lv === 'faint' ? 0.45 : lv === 'none' ? 0 : 1;
     renderClickStaff(`slt-staff-${sid}-${li}`, [ln.map(w => w.pos)], st.key, null, {
@@ -5888,9 +5900,30 @@ function sltRender(sid) {
   });
 }
 function sltStart(sid) {
-  Object.assign(SLT_STATE[sid], { idx: 0, misses: 0, tries: 0, done: false, lock: false, wrongWord: null, flash: null, showRails: false,
-    msg: '비밀 편지가 음표로 쓰여 있어요! <b>파란 음표</b>를 짚는 자리를 암호표에서 눌러 글자를 찾아요.' });
+  const st = SLT_STATE[sid];
+  clearTimeout(st.singTimer);
+  Object.assign(st, { idx: 0, misses: 0, tries: 0, done: false, lock: false, wrongWord: null, flash: null, showRails: false,
+    open: new Set(), fresh: -1, singIdx: -1,
+    msg: st.hidden ? '암호표가 <b>모두 뒤집혀</b> 있어요! <b>파란 음표</b>를 짚는 자리 카드를 뒤집어 글자를 찾아요.'
+      : '비밀 편지가 음표로 쓰여 있어요! <b>파란 음표</b>를 짚는 자리를 암호표에서 눌러 글자를 찾아요.' });
   sltRender(sid);
+}
+/* finale: the letter's notes are played in order, karaoke-style */
+function sltSing(sid) {
+  const st = SLT_STATE[sid];
+  const all = st.lines.flat();
+  clearTimeout(st.singTimer);
+  let i = 0;
+  const step = () => {
+    if (!SLT_STATE[sid] || !st.done) return;
+    if (i >= all.length) { st.singIdx = -1; sltRender(sid); return; }
+    st.singIdx = i; st.fresh = -1;
+    playFingerNote(wtAnalyze([[all[i].pos]], st.key)[0].freq);
+    sltRender(sid);
+    i++;
+    st.singTimer = setTimeout(step, all[i - 1].gap ? 820 : 560);
+  };
+  step();
 }
 function sltTap(sid, k) {
   const st = SLT_STATE[sid];
@@ -5901,24 +5934,28 @@ function sltTap(sid, k) {
   const spot = st.info[k];
   playFingerNote(spot.freq);
   if (spot.midi === want) {
+    st.fresh = st.idx;
     st.idx++; st.tries = 0; st.flash = k; st.flashOk = true; st.wrongWord = null; st.showRails = false;
     const twin = Object.keys(st.info).find(x => x !== k && st.info[x].midi === want);
+    st.open.add(k); if (twin) st.open.add(twin);
     st.msg = `<b style="color:#2E8A5A;">'${w.word}'</b> — ${k[0]}현 ${k[1] === '0' ? '개방' : k[1] + '번'}, ${ieyo(n.label)}.` +
       (twin ? ` (${twin[0]}현 ${twin[1] === '0' ? '개방' : twin[1] + '번'}도 같은 소리라 같은 글자예요!)` : '') +
       (k === 'E4' ? ' 덧줄 위 칸 시는 <b>E현 4번</b>!' : '');
     if (st.idx >= st.lines.flat().length) {
       st.done = true;
-      st.msg = '<b style="font-size:17px;color:#2E8A5A;">비밀 편지를 다 풀었어요!</b> 위의 편지를 소리 내어 읽어봐요.';
+      st.msg = st.spy ? `<b style="font-size:17px;color:#2E8A5A;">미션 성공!</b> 편지를 소리 내어 읽어봐요. 편지 음표로 노래도 들어봐요.`
+        : '<b style="font-size:17px;color:#2E8A5A;">비밀 편지를 다 풀었어요!</b> 위의 편지를 소리 내어 읽어봐요.';
+      if (st.sing) setTimeout(() => sltSing(sid), 900);
     }
   } else {
     st.misses++; st.tries++;
-    st.flash = k; st.flashOk = false;
+    st.flash = k; st.flashOk = false; st.fresh = -1;
     st.wrongWord = st.table[k];
     st.msg = `어? '<b style="color:#B0413E;">${st.table[k]}</b>'? 편지가 이상해졌어요! 그 자리는 ${ieyo(spot.label)}.` +
       (st.tries >= 2 ? `<br>힌트: ${fkCount(null, n)}` : ' 길잡이에서 다시 세어봐요.');
     if (st.tries >= 2) st.showRails = true;
     st.lock = true;
-    setTimeout(() => { st.lock = false; st.wrongWord = null; st.flash = null; sltRender(sid); }, 1300);
+    setTimeout(() => { st.lock = false; st.wrongWord = null; st.flash = null; sltRender(sid); }, st.hidden ? 1600 : 1300);
   }
   sltRender(sid);
 }
@@ -5927,12 +5964,140 @@ function buildSecretLetter(s, meta, slideId) {
   const key = s.key || 'G';
   const el = document.createElement('div');
   el.className = 'slide';
-  SLT_STATE[slideId] = { key, info: fbInfo(key), table: s.table || {}, lines: s.lines || [], rails: s.rails || [], color: colorOf(c, meta), cls: clsOf(c) };
+  SLT_STATE[slideId] = { key, info: fbInfo(key), table: s.table || {}, lines: s.lines || [], rails: s.rails || [], color: colorOf(c, meta), cls: clsOf(c),
+    hidden: !!s.hidden, spy: s.spy || '', sing: !!s.sing, open: new Set() };
   el.innerHTML = `
     <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
     ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
     <div class="ornament-card ${clsOf(c)}" style="max-width:720px;" id="slt-game-${slideId}"></div>`;
   queueVexRender(() => sltStart(slideId));
+  return el;
+}
+
+/* secret_reply: the reverse direction. The code table is open; the child
+   writes a reply by finding each syllable's spot on the table, then tapping
+   that note on the staff. HQ then plays and reads the reply. */
+const SRP_STATE = {};
+function srpCellOf(st, w) { return ['E', 'A', 'D'].flatMap(s => [0, 1, 2, 3, 4].map(f => `${s}${f}`)).find(k => st.table[k] === w); }
+function srpRender(sid) {
+  const st = SRP_STATE[sid];
+  const box = document.getElementById(`srp-game-${sid}`);
+  if (!st || !box) return;
+  const cur = st.items[st.idx];
+  const boxes = st.items.map((it, i) => {
+    const done = i < st.idx, now = i === st.idx && !st.done, sing = st.singIdx === i;
+    return `<div style="text-align:center;min-width:44px;padding:3px 6px;border-radius:10px;border:2px solid ${now ? st.color : done ? '#2E8A5A' : '#D8D5CE'};background:${sing ? '#FFE9A8' : done ? '#EAF6EE' : '#FFF'};">
+      <div style="font-family:'Jua',sans-serif;font-size:21px;">${it.word}</div>
+      <div style="font-size:11.5px;color:${done ? '#2E8A5A' : 'var(--text-mid)'};min-height:15px;">${done ? it.label : now ? '쓰는 중' : ''}</div></div>`;
+  }).join('');
+  const grid = fbGridHtml(sid, {
+    onTap: 'srpHear', h: 29, enabled: () => true,
+    cell: k => {
+      const wd = st.table[k] || '';
+      const hot = !st.done && cur && (st.info[k].midi === cur.midi);
+      return { text: wd.replace(' ', '<br>'), small: wd.length > 3, bg: hot ? '#FFF6D8' : '#FFF', ring: hot ? '#E0A400' : null };
+    }
+  });
+  const lv = st.rails;
+  const op = st.done || st.showRail ? 1 : lv === 'faint' ? 0.4 : lv === 'none' ? 0 : 1;
+  const ghosts = ['D', 'A', 'E'].map(x => ({ pos: GUIDE_POS[x], color: GUIDE_COLOR[x], label: `${x} ${GUIDE_NAME[x]}`, opacity: cur && x === cur.k[0] && st.showRail ? 1 : op }))
+    .filter(g => g.opacity > 0);
+  box.innerHTML = `
+    <div style="display:flex;justify-content:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">${boxes}</div>
+    <div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;justify-content:center;">
+      <div style="flex:1 1 330px;min-width:0;"><div id="srp-staff-${sid}"></div></div>
+      <div style="flex:0 0 210px;">
+        <div style="text-align:center;font-size:12px;color:var(--text-mid);margin-bottom:2px;">암호표 (눌러서 소리 듣기)</div>
+        ${grid}
+      </div>
+    </div>
+    <div class="ornament-korean" style="text-align:center;font-size:14px;min-height:40px;margin-top:2px;">${st.msg}${!st.done && lv !== 'all' && !st.showRail
+      ? ` <button class="btn" style="font-size:11.5px;padding:3px 10px;margin-left:4px;" onclick="SRP_STATE['${sid}'].showRail=true;srpRender('${sid}')">힌트: 길잡이 보기</button>` : ''}${st.done ? `<div style="margin-top:6px;">
+      <button class="btn btn-${st.cls}" style="font-size:13px;padding:6px 16px;" onclick="srpSend('${sid}')">${st.sent ? '본부에 다시 들려주기' : '본부로 보내기!'}</button>
+      <button class="btn" style="font-size:12px;padding:5px 12px;margin-left:6px;" onclick="srpStart('${sid}')">다시 쓰기</button></div>` : ''}</div>`;
+  if (st.done) {
+    renderClickStaff(`srp-staff-${sid}`, [st.items.map(it => it.pos)], st.key, null, {
+      labels: st.items.map(it => it.word), labelColors: st.items.map((_, i) => i === st.singIdx ? '#D08A00' : '#2E8A5A'),
+      colors: st.items.map((_, i) => i === st.singIdx ? '#D08A00' : '#1F1E1B'), perNote: 56, scale: 0.9, padStart: 14,
+      guides: ['E', 'A', 'D'].map(s => ({ s, opacity: 1 }))
+    });
+  } else {
+    renderTapStaff(`srp-staff-${sid}`, { key: st.key, ghosts, onTap: st.lock ? null : 'srpTap', sid, maxWidth: 340,
+      marker: st.mark ? { pos: st.mark, color: st.markOk ? '#2E8A5A' : '#B0413E' } : null });
+  }
+}
+function srpPrompt(st) {
+  const it = st.items[st.idx];
+  return `'<b>${it.word}</b>' 글자는 암호표 <b>${it.k[0]}현 ${it.k[1] === '0' ? '개방' : it.k[1] + '번'}</b>에 있어요. 그 음표 자리를 오선에서 눌러요!`;
+}
+function srpStart(sid) {
+  const st = SRP_STATE[sid];
+  clearTimeout(st.singTimer);
+  Object.assign(st, { idx: 0, misses: 0, tries: 0, done: false, sent: false, lock: false, mark: null, showRail: false, singIdx: -1 });
+  st.msg = `본부에 답장을 암호로 써요: <b>"${st.text}"</b><br>` + srpPrompt(st);
+  srpRender(sid);
+}
+function srpHear(sid, k) { playFingerNote(SRP_STATE[sid].info[k].freq); }
+function srpTap(sid, pos) {
+  const st = SRP_STATE[sid];
+  if (st.done || st.lock) return;
+  const it = st.items[st.idx], s = it.k[0], f = +it.k[1];
+  const got = noteInfo(pos, st.key);
+  const gotMidi = Math.round(69 + 12 * Math.log2(got.freq / 440));
+  playFingerNote(got.freq);
+  st.mark = pos;
+  if (gotMidi === it.midi) {
+    st.markOk = true; st.lock = true; st.tries = 0; st.showRail = false;
+    st.msg = `<b style="color:#2E8A5A;">'${it.word}' 완성!</b> ${s}현 ${f === 0 ? '개방' : f + '번'}은 ${ieyo(it.label)}.` + (it.k === 'E4' ? ' 덧줄 위 칸!' : '');
+    setTimeout(() => {
+      st.idx++; st.lock = false; st.mark = null;
+      if (st.idx >= st.items.length) { st.done = true; st.msg = '답장을 다 썼어요! <b>[본부로 보내기!]</b>를 눌러요.'; }
+      else st.msg = srpPrompt(st);
+      srpRender(sid);
+    }, 1100);
+  } else {
+    st.markOk = false; st.misses++; st.tries++;
+    const d = posToStep(pos) - posToStep(GUIDE_POS[s]);
+    st.msg = `거기는 <b>${got.label}</b> 자리예요. ` + (d < 0 ? `${s}현 길잡이 <b>${GUIDE_NAME[s]}</b>보다 아래예요!` : d > f ? `길잡이에서 ${d}칸이라 너무 높아요. <b>${f}칸</b>만!` : `길잡이에서 ${d}칸이라 조금 더! <b>${f}칸</b>이에요.`);
+    if (st.tries >= 2) st.showRail = true;
+  }
+  srpRender(sid);
+}
+function srpSend(sid) {
+  const st = SRP_STATE[sid];
+  clearTimeout(st.singTimer);
+  let i = 0;
+  const step = () => {
+    if (!SRP_STATE[sid] || !st.done) return;
+    if (i >= st.items.length) {
+      st.singIdx = -1; st.sent = true;
+      st.msg = `<b style="color:#2E8A5A;font-size:16px;">본부: "${st.text}" 답장 잘 받았다!</b> ${st.outro || ''}`;
+      srpRender(sid); return;
+    }
+    st.singIdx = i; playFingerNote(st.items[i].freq);
+    st.msg = '본부로 전송 중…';
+    srpRender(sid);
+    i++;
+    st.singTimer = setTimeout(step, 600);
+  };
+  step();
+}
+function buildSecretReply(s, meta, slideId) {
+  const c = s.color || 'a';
+  const key = s.key || 'G';
+  const el = document.createElement('div');
+  el.className = 'slide';
+  const st = SRP_STATE[slideId] = { key, info: fbInfo(key), table: s.table || {}, rails: s.rails || 'faint', outro: s.outro || '', color: colorOf(c, meta), cls: clsOf(c) };
+  st.items = (s.reply || []).map(word => {
+    const k = srpCellOf(st, word), n = st.info[k];
+    return { word, k, pos: FB_SPOTS[k[0]][+k[1]], midi: n.midi, freq: n.freq, label: n.label };
+  });
+  st.text = s.replyText || st.items.map(i => i.word).join('');
+  el.innerHTML = `
+    <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
+    ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
+    <div class="ornament-card ${clsOf(c)}" style="max-width:700px;" id="srp-game-${slideId}"></div>`;
+  queueVexRender(() => srpStart(slideId));
   return el;
 }
 
@@ -9562,6 +9727,7 @@ function loadLesson(data) {
     else if (s.type === 'twin_rooms') el = buildTwinRooms(s, meta, sid);
     else if (s.type === 'staff_delivery') el = buildStaffDelivery(s, meta, sid);
     else if (s.type === 'secret_letter') el = buildSecretLetter(s, meta, sid);
+    else if (s.type === 'secret_reply') el = buildSecretReply(s, meta, sid);
     else if (s.type === 'fingerboard_bingo') el = buildFingerboardBingo(s, meta, sid);
     else if (s.type === 'guide_stairs') el = buildGuideStairs(s, meta, sid);
     else if (s.type === 'slur_listen') el = buildSlurListen(s, meta, sid);

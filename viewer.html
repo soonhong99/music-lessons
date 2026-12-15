@@ -1690,7 +1690,7 @@ function buildVideoFeature(s, meta, slideId) {
       ` : ''}
       <div class="yt-frame-wrap">
         <iframe class="yt-frame"
-          src="https://www.youtube-nocookie.com/embed/${yt.video_id}?rel=0&modestbranding=1"
+          src="https://www.youtube-nocookie.com/embed/${yt.video_id}?rel=0&modestbranding=1${yt.start ? '&start=' + yt.start : ''}"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
           allowfullscreen></iframe>
       </div>
@@ -6101,6 +6101,330 @@ function buildSecretReply(s, meta, slideId) {
   return el;
 }
 
+/* ── RHYTHM STAFF ── real durations: tokens "pos:acc:dur" or "r:dur"
+   (dur 8 · q · qd · h · hd). Optional slurs [[i,j]], staccato [i],
+   per-token colors / labels, and tap targets over every token. */
+const RM_BEATS = { '8': 0.5, q: 1, qd: 1.5, h: 2, hd: 3 };
+function rmParse(tok) {
+  const [a, b, c] = tok.split(':');
+  if (a === 'r') return { rest: true, dur: b || 'q' };
+  return { pos: a, acc: b || '', dur: c || 'q' };
+}
+function renderRhythmStaff(id, measures, key, o) {
+  const box = document.getElementById(id);
+  if (!box) return;
+  box.innerHTML = '';
+  const { Renderer, Stave, StaveNote, Voice, Formatter, Accidental, Dot, Articulation, Curve } = Vex.Flow;
+  const unit = o.unit || 34;
+  const head = 62 + Object.keys(WT_KEY_ACC[key] || {}).length * 11 + (o.time ? 24 : 0);
+  const tw = tk => { const d = rmParse(tk).dur; return d === '8' ? 0.9 : d === 'q' ? 1.25 : d === 'qd' ? 1.6 : 2; };
+  const widths = measures.map((m, i) => (i === 0 ? head : 14) + m.reduce((s, tk) => s + tw(tk) * unit, 0) + 12);
+  const W = widths.reduce((a, b) => a + b, 0) + 10, H = 150;
+  const r = new Renderer(box, Renderer.Backends.SVG);
+  r.resize(W, H);
+  const ctx = r.getContext();
+  let x = 5, idx = 0;
+  const all = [];
+  measures.forEach((m, mi) => {
+    const stave = new Stave(x, 34, widths[mi]);
+    if (mi === 0) { stave.addClef('treble'); if (key !== 'C') stave.addKeySignature(key); if (o.time) stave.addTimeSignature(o.time); }
+    if (mi === measures.length - 1 && o.end) stave.setEndBarType(Vex.Flow.Barline.type.END);
+    x += widths[mi];
+    ctx.setFillStyle('#3A3833'); ctx.setStrokeStyle('#3A3833');
+    stave.setContext(ctx).draw();
+    const durs = [];
+    const notes = m.map(tk => {
+      const n = rmParse(tk), i = idx++;
+      const col = (o.colors && o.colors[i]) || '#1F1E1B';
+      const base = n.dur.replace('d', '');
+      const vn = n.rest ? new StaveNote({ keys: ['b/4'], duration: base + 'r' }) : new StaveNote({ keys: [n.pos], duration: base, auto_stem: true });
+      if (n.dur.endsWith('d')) Dot.buildAndAttach([vn], { all: true });
+      if (n.acc) vn.addModifier(new Accidental(n.acc), 0);
+      if (o.staccato && o.staccato.includes(i)) vn.addModifier(new Articulation('a.').setPosition(vn.getStemDirection() === 1 ? 4 : 3), 0);
+      vn.setStyle({ fillStyle: col, strokeStyle: col });
+      durs.push(n.rest ? 'r' : base);
+      vn._i = i; all.push({ vn, stave });
+      return vn;
+    });
+    const voice = new Voice({ num_beats: 4, beat_value: 4 }).setStrict(false).addTickables(notes);
+    // beam eighths in half-bar groups (2 beats), like printed music
+    const beams = [];
+    let run = [], pos = 0;
+    const flush = () => { if (run.length > 1) beams.push(new Vex.Flow.Beam(run, true)); run = []; };
+    notes.forEach((vn, k) => {
+      if (pos > 0 && Math.abs(pos % 2) < 1e-6) flush();
+      if (durs[k] === '8') run.push(vn); else flush();
+      pos += RM_BEATS[rmParse(m[k]).dur];
+    });
+    flush();
+    new Formatter().joinVoices([voice]).formatToStave([voice], stave);
+    voice.draw(ctx, stave);
+    beams.forEach(b => b.setContext(ctx).draw());
+  });
+  (o.slurs || []).forEach(([a, b]) => {
+    if (!all[a] || !all[b]) return;
+    new Curve(all[a].vn, all[b].vn, { thickness: 2, cps: [{ x: 0, y: 12 }, { x: 0, y: 12 }] }).setContext(ctx).draw();
+  });
+  const svg = box.querySelector('svg');
+  const NS = 'http://www.w3.org/2000/svg';
+  const bb0 = svg.getBBox();
+  all.forEach(({ vn, stave }) => {
+    const i = vn._i, cx = vn.getAbsoluteX() + 6;
+    const lab = o.labels && o.labels[i];
+    if (lab) {
+      const tx = document.createElementNS(NS, 'text');
+      tx.setAttribute('x', cx); tx.setAttribute('y', stave.getYForLine(0) - 22); tx.setAttribute('text-anchor', 'middle');
+      tx.setAttribute('font-family', 'Jua, sans-serif'); tx.setAttribute('font-size', '13');
+      tx.setAttribute('fill', (o.labelColors && o.labelColors[i]) || '#2E8A5A'); tx.textContent = lab;
+      svg.appendChild(tx);
+    }
+    if (o.onTap) {
+      const hit = document.createElementNS(NS, 'rect');
+      hit.setAttribute('x', cx - 15); hit.setAttribute('y', stave.getYForLine(0) - 30); hit.setAttribute('width', 30); hit.setAttribute('height', stave.getYForLine(4) - stave.getYForLine(0) + 60);
+      hit.setAttribute('fill', 'transparent'); hit.setAttribute('stroke', 'none'); hit.style.cursor = 'pointer';
+      hit.addEventListener('click', () => window[o.onTap](o.sid, i));
+      svg.appendChild(hit);
+    }
+  });
+  const bb = bb0;
+  const top = Math.floor(Math.min(bb.y, 10) - 6), realH = Math.ceil(bb.y + bb.height - top + 6);
+  svg.setAttribute('height', realH);
+  svg.setAttribute('viewBox', `0 ${top} ${W} ${realH}`);
+  svg.style.cssText = `width:100%;max-width:${Math.round(W * (o.scale || 1))}px;height:auto;display:block;margin:0 auto;`;
+}
+/* play tokens in rhythm; onStep(i) for each token (rests too), onEnd() */
+const RM_PLAY = { timers: [] };
+function rmStop() { RM_PLAY.timers.forEach(clearTimeout); RM_PLAY.timers = []; }
+function rmPlay(tokens, key, bpm, o = {}) {
+  rmStop();
+  const ac = getAudioCtx();
+  const beat = 60 / bpm;
+  let tt = ac.currentTime + 0.08, ms = 80;
+  tokens.forEach((tk, i) => {
+    const n = rmParse(tk), len = RM_BEATS[n.dur] * beat;
+    RM_PLAY.timers.push(setTimeout(() => o.onStep && o.onStep(i), ms));
+    if (!n.rest) {
+      const freq = noteInfo(n.pos, key).freq;
+      const ring = (o.staccato && o.staccato.includes(i)) ? Math.min(len * 0.45, 0.16) : len * 0.86;
+      const osc = ac.createOscillator(), g = ac.createGain();
+      osc.setPeriodicWave(getViolinWave(ac));
+      osc.frequency.setValueAtTime(freq, tt);
+      osc.connect(g); g.connect(ac.destination);
+      g.gain.setValueAtTime(0, tt);
+      g.gain.linearRampToValueAtTime(0.26, tt + 0.025);
+      g.gain.setValueAtTime(0.26, tt + Math.max(0.03, ring - 0.05));
+      g.gain.linearRampToValueAtTime(0, tt + ring);
+      osc.start(tt); osc.stop(tt + ring + 0.02);
+    }
+    tt += len; ms += len * 1000;
+  });
+  RM_PLAY.timers.push(setTimeout(() => o.onEnd && o.onEnd(), ms + 120));
+}
+
+/* rhythm_compare: hear one rhythm, pick which of two staves it was.
+   Each round: {a, b, answer:'a'|'b', bpm, title, why, hint}; sides are shuffled. */
+const RC_STATE = {};
+function rcRender(sid) {
+  const st = RC_STATE[sid];
+  const box = document.getElementById(`rc-game-${sid}`);
+  if (!st || !box) return;
+  if (st.done) {
+    box.innerHTML = `<div style="text-align:center;font-family:'Jua',sans-serif;padding:18px 0;">
+      <div style="font-size:21px;">귀 탐정 성공!</div>
+      <div style="font-size:15px;margin-top:6px;">${st.rounds.length}문제 중 한 번에 맞힌 문제 ${st.firstTry}개</div>
+      <button class="btn btn-${st.cls}" style="font-size:13px;padding:7px 16px;margin-top:12px;" onclick="rcStart('${sid}')">다시 하기</button></div>`;
+    return;
+  }
+  const rd = st.rounds[st.cur];
+  const side = (s) => {
+    const right = st.solved && s === st.ans, wrong = st.picked === s && s !== st.ans;
+    return `<div style="flex:1 1 280px;min-width:0;border:3px solid ${right ? '#2E8A5A' : wrong ? '#B0413E' : '#D8D5CE'};border-radius:12px;background:#FFF;padding:4px 6px 6px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-family:'Jua',sans-serif;">
+        <span style="font-size:17px;">${s.toUpperCase()}</span>
+        ${st.solved ? `<button class="btn" style="font-size:11.5px;padding:3px 10px;" onclick="rcHear('${sid}','${s}')">이것도 들어보기</button>` : ''}
+      </div>
+      <div id="rc-staff-${sid}-${s}"></div>
+      ${st.solved ? '' : `<div style="text-align:center;"><button class="btn btn-${st.cls}" style="font-size:13px;padding:6px 18px;" onclick="rcPick('${sid}','${s}')">${s.toUpperCase()}예요!</button></div>`}
+    </div>`;
+  };
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--text-mid);"><span>${st.cur + 1} / ${st.rounds.length} · ${rd.title}</span><span>한 번에 맞힘 ${st.firstTry}</span></div>
+    <div style="text-align:center;margin:4px 0 6px;"><button class="btn btn-${st.cls}" style="font-size:14px;padding:7px 20px;" onclick="rcListen('${sid}')">소리 듣기</button></div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;">${side('a')}${side('b')}</div>
+    <div class="ornament-korean" style="text-align:center;font-size:14px;min-height:40px;margin-top:6px;">${st.msg}</div>
+    ${st.solved ? `<div style="text-align:center;"><button class="btn btn-${st.cls}" style="font-size:13px;padding:6px 16px;" onclick="rcNext('${sid}')">${st.cur >= st.rounds.length - 1 ? '결과 보기' : '다음 문제 ▶'}</button></div>` : ''}`;
+  ['a', 'b'].forEach(s => {
+    const m = st.sides[s];
+    const flat = m.flat();
+    renderRhythmStaff(`rc-staff-${sid}-${s}`, m, st.key, {
+      unit: 30, scale: 0.92,
+      colors: flat.map((_, i) => st.playing === s && st.step === i ? '#D08A00' : '#1F1E1B'),
+      labels: st.solved && s === st.ans ? flat.map(tk => { const n = rmParse(tk); return n.rest ? '쉬고' : n.dur === 'qd' ? '딴~' : ''; }) : null,
+      labelColors: flat.map(tk => rmParse(tk).rest ? '#B0413E' : '#2459B8')
+    });
+  });
+}
+function rcLoad(sid) {
+  const st = RC_STATE[sid], rd = st.rounds[st.cur];
+  const swap = Math.random() < 0.5;
+  st.sides = swap ? { a: rd.b, b: rd.a } : { a: rd.a, b: rd.b };
+  st.ans = swap ? (rd.answer === 'a' ? 'b' : 'a') : rd.answer;
+  Object.assign(st, { solved: false, picked: null, tries: 0, playing: null, step: -1,
+    msg: '<b>[소리 듣기]</b>를 누르고, 들은 리듬이 A인지 B인지 골라요. 여러 번 들어도 돼요!' });
+  rcRender(sid);
+}
+function rcStart(sid) { rmStop(); Object.assign(RC_STATE[sid], { cur: 0, firstTry: 0, done: false }); rcLoad(sid); }
+function rcListen(sid) {
+  const st = RC_STATE[sid];
+  rmPlay(st.sides[st.ans].flat(), st.key, st.rounds[st.cur].bpm || 96, {});
+}
+function rcHear(sid, s) {
+  const st = RC_STATE[sid];
+  st.playing = s;
+  rmPlay(st.sides[s].flat(), st.key, st.rounds[st.cur].bpm || 96, {
+    onStep: i => { st.step = i; rcRender(sid); },
+    onEnd: () => { st.playing = null; st.step = -1; rcRender(sid); }
+  });
+}
+function rcPick(sid, s) {
+  const st = RC_STATE[sid];
+  if (st.solved) return;
+  st.picked = s; st.tries++;
+  if (s === st.ans) {
+    st.solved = true;
+    if (st.tries === 1) st.firstTry++;
+    st.msg = `<b style="color:#2E8A5A;">맞아요!</b> ${st.rounds[st.cur].why}`;
+    rcHear(sid, s);
+  } else {
+    st.msg = `<b style="color:#B0413E;">음, 다시 들어봐요.</b> ${st.rounds[st.cur].hint || '길게 끄는 소리나 쉬는 곳이 있었나요?'}`;
+    rcRender(sid);
+  }
+}
+function rcNext(sid) {
+  const st = RC_STATE[sid];
+  rmStop();
+  if (st.cur >= st.rounds.length - 1) { st.done = true; rcRender(sid); return; }
+  st.cur++; rcLoad(sid);
+}
+function buildRhythmCompare(s, meta, slideId) {
+  const c = s.color || 'a';
+  const el = document.createElement('div');
+  el.className = 'slide';
+  RC_STATE[slideId] = { key: s.key || 'G', rounds: s.rounds || [], color: colorOf(c, meta), cls: clsOf(c) };
+  el.innerHTML = `
+    <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
+    ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
+    <div class="ornament-card ${clsOf(c)}" style="max-width:760px;" id="rc-game-${slideId}"></div>`;
+  queueVexRender(() => rcStart(slideId));
+  return el;
+}
+
+/* rhythm_hunt: find rhythms inside a real score. lines = [[measure tokens]];
+   missions = [{find:'qd'|'r8', title, intro, ok, done}]; then the piece plays. */
+const RH_STATE = {};
+function rhTargets(st, m) {
+  return st.flat.map((tk, i) => ({ n: rmParse(tk), i })).filter(({ n }) => m.find === 'r8' ? (n.rest && n.dur === '8') : n.dur === m.find).map(x => x.i);
+}
+function rhRender(sid) {
+  const st = RH_STATE[sid];
+  const box = document.getElementById(`rh-game-${sid}`);
+  if (!st || !box) return;
+  const m = st.missions[st.mi];
+  const targets = st.finale ? [] : rhTargets(st, m);
+  const colors = st.flat.map((tk, i) => st.step === i ? '#D08A00' : st.found.has(i) ? '#2E8A5A' : st.miss === i ? '#B0413E' : '#1F1E1B');
+  const labels = st.flat.map((tk, i) => { if (!st.found.has(i)) return ''; const n = rmParse(tk); return n.rest ? '쉬고' : n.dur === 'qd' ? '딴~' : '따'; });
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;font-family:'Jua',sans-serif;font-size:14px;">
+      <span>${st.finale ? '다 찾았어요! 해피 파머를 들어봐요' : `미션 ${st.mi + 1}: ${m.title}`}</span>
+      <span style="font-size:13px;color:var(--text-mid);">${st.finale ? '' : `찾은 개수 ${targets.filter(i => st.found.has(i)).length} / ${targets.length}`}</span></div>
+    ${st.lines.map((_, li) => `<div id="rh-staff-${sid}-${li}"></div>`).join('')}
+    <div class="ornament-korean" style="text-align:center;font-size:14px;min-height:40px;margin-top:2px;">${st.msg}
+      ${st.finale ? `<div style="margin-top:4px;"><button class="btn btn-${st.cls}" style="font-size:13px;padding:6px 16px;" onclick="rhPlayAll('${sid}')">해피 파머 듣기</button>
+        <button class="btn" style="font-size:12px;padding:5px 12px;margin-left:6px;" onclick="rhStart('${sid}')">처음부터</button></div>`
+      : st.next ? ` <button class="btn btn-${st.cls}" style="font-size:13px;padding:5px 14px;margin-left:4px;" onclick="rhNext('${sid}')">${st.mi >= st.missions.length - 1 ? '해피 파머 듣기 ▶' : '다음 미션 ▶'}</button>` : ''}
+    </div>`;
+  let base = 0;
+  st.lines.forEach((ln, li) => {
+    const n = ln.flat().length;
+    const sl = a => a.slice(base, base + n);
+    renderRhythmStaff(`rh-staff-${sid}-${li}`, ln, st.key, {
+      unit: 31, end: li === st.lines.length - 1, scale: 0.92,
+      colors: sl(colors), labels: sl(labels), labelColors: sl(st.flat.map(tk => rmParse(tk).rest ? '#B0413E' : '#2E8A5A')),
+      staccato: st.staccato.filter(i => i >= base && i < base + n).map(i => i - base),
+      slurs: st.slurs.filter(([a]) => a >= base && a < base + n).map(([a, b]) => [a - base, b - base]),
+      onTap: st.finale || st.next ? null : 'rhTap', sid: `${sid}|${base}`
+    });
+    base += n;
+  });
+}
+function rhNear(m, n, prev) {
+  if (m.find === 'qd') {
+    if (n.dur === '8' && prev && prev.dur === 'qd') return '그 음은 짧은 <b>"따"</b>예요. 길게 끄는 <b>"딴~"</b>은 바로 앞 음표! 머리 옆에 점이 붙어 있어요.';
+    if (n.rest) return '그건 쉼표예요. 지금은 <b>점이 붙은 음표</b>를 찾아요.';
+    return '그 음표엔 <b>점</b>이 없어요. 머리 옆에 점이 붙은 음표를 찾아요!';
+  }
+  if (n.rest) return '그건 4분쉼표예요. 꼬리가 하나 달린 <b>8분쉼표</b>를 찾아요!';
+  if (prev && prev.rest) return '그 음은 쉬고 나서 나오는 <b>"따"</b>예요. 바로 앞의 <b>쉼표</b>를 눌러요!';
+  return '그건 소리 나는 음표예요. 음표 대신 <b>꼬불꼬불 8분쉼표</b>를 찾아요!';
+}
+function rhTap(key, j) {
+  const [sid, b] = key.split('|');
+  const st = RH_STATE[sid], i = +b + j;
+  const m = st.missions[st.mi], n = rmParse(st.flat[i]);
+  const targets = rhTargets(st, m);
+  if (!n.rest) playFingerNote(noteInfo(n.pos, st.key).freq);
+  if (targets.includes(i)) {
+    if (st.found.has(i)) return;
+    st.found.add(i);
+    if (st.flat[i + 1] && rmParse(st.flat[i + 1]).dur === '8' && !rmParse(st.flat[i + 1]).rest) st.found.add(i + 1);
+    st.miss = -1;
+    const left = targets.filter(x => !st.found.has(x)).length;
+    const seg = m.find === 'qd' ? [st.flat[i], st.flat[i + 1]] : [st.flat[i - 1], st.flat[i], st.flat[i + 1]];
+    rmPlay(seg.filter(Boolean), st.key, 92, {});
+    st.msg = left ? `<b style="color:#2E8A5A;">찾았다!</b> ${m.ok} 남은 개수 ${left}개!` : `<b style="color:#2E8A5A;">미션 성공!</b> ${m.done || m.ok}`;
+    if (!left) st.next = true;
+  } else {
+    st.miss = i;
+    st.msg = rhNear(m, n, st.flat[i - 1] && rmParse(st.flat[i - 1]));
+  }
+  rhRender(sid);
+}
+function rhNext(sid) {
+  const st = RH_STATE[sid];
+  st.next = false;
+  if (st.mi >= st.missions.length - 1) {
+    st.finale = true;
+    st.msg = st.outro || '';
+    rhRender(sid); rhPlayAll(sid); return;
+  }
+  st.mi++; st.miss = -1;
+  st.msg = st.missions[st.mi].intro;
+  rhRender(sid);
+}
+function rhPlayAll(sid) {
+  const st = RH_STATE[sid];
+  rmPlay(st.flat, st.key, st.bpm, { staccato: st.staccato, onStep: i => { st.step = i; rhRender(sid); }, onEnd: () => { st.step = -1; rhRender(sid); } });
+}
+function rhStart(sid) {
+  const st = RH_STATE[sid];
+  rmStop();
+  Object.assign(st, { mi: 0, found: new Set(), miss: -1, next: false, finale: false, step: -1, msg: st.missions[0].intro });
+  rhRender(sid);
+}
+function buildRhythmHunt(s, meta, slideId) {
+  const c = s.color || 'a';
+  const el = document.createElement('div');
+  el.className = 'slide';
+  RH_STATE[slideId] = { key: s.key || 'G', lines: s.lines || [], flat: (s.lines || []).flat(2), missions: s.missions || [], outro: s.outro || '',
+    staccato: s.staccato || [], slurs: s.slurs || [], bpm: s.bpm || 100, color: colorOf(c, meta), cls: clsOf(c) };
+  el.innerHTML = `
+    <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
+    ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
+    <div class="ornament-card ${clsOf(c)}" style="max-width:760px;" id="rh-game-${slideId}"></div>`;
+  queueVexRender(() => rhStart(slideId));
+  return el;
+}
+
 /* fingerboard_bingo: the bingo board is the fingerboard. A note is called;
    stamp its spot. A full string (column) or a full finger row is 빙고. */
 const FBB_STATE = {};
@@ -9551,6 +9875,7 @@ function navigate(dir) {
   const newIdx = currentIdx + dir;
   if (newIdx < 0 || newIdx >= totalSlides) return;
   isNavigating = true;
+  rmStop();
   const curr = slideEls[currentIdx];
   curr.classList.add('exit-left');
   curr.classList.remove('active');
@@ -9728,6 +10053,8 @@ function loadLesson(data) {
     else if (s.type === 'staff_delivery') el = buildStaffDelivery(s, meta, sid);
     else if (s.type === 'secret_letter') el = buildSecretLetter(s, meta, sid);
     else if (s.type === 'secret_reply') el = buildSecretReply(s, meta, sid);
+    else if (s.type === 'rhythm_compare') el = buildRhythmCompare(s, meta, sid);
+    else if (s.type === 'rhythm_hunt') el = buildRhythmHunt(s, meta, sid);
     else if (s.type === 'fingerboard_bingo') el = buildFingerboardBingo(s, meta, sid);
     else if (s.type === 'guide_stairs') el = buildGuideStairs(s, meta, sid);
     else if (s.type === 'slur_listen') el = buildSlurListen(s, meta, sid);

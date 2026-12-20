@@ -1181,6 +1181,8 @@ svg.wedge { display: block; }
 .journey-card.cb .journey-btn { background: var(--cb); }
 .journey-btn:hover:not(:disabled) { transform: scale(1.04); opacity: 0.9; }
 .journey-btn:disabled { opacity: 0.45; cursor: default; }
+  @keyframes hbPulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.12); } }
+  .hb-pulse { animation: hbPulse 0.9s ease-in-out infinite; }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/vexflow@4.2.2/build/cjs/vexflow.js"></script>
 </head>
@@ -4212,6 +4214,7 @@ function hasBatchim(w) {
   const c = w.charCodeAt(w.length - 1);
   return c >= 0xAC00 && c <= 0xD7A3 && (c - 0xAC00) % 28 !== 0;
 }
+function jo(w, a, b) { return hasBatchim(w) ? a : b; }
 function eunNeun(w) { return w + (hasBatchim(w) ? '은' : '는'); }
 function ieyo(w) { return w + (hasBatchim(w) ? '이에요' : '예요'); }
 const STEP_LETTERS = 'cdefgab';
@@ -6192,6 +6195,36 @@ function renderRhythmStaff(id, measures, key, o) {
   svg.setAttribute('viewBox', `0 ${top} ${W} ${realH}`);
   svg.style.cssText = `width:100%;max-width:${Math.round(W * (o.scale || 1))}px;height:auto;display:block;margin:0 auto;`;
 }
+/* one violin tone; vol is a multiplier (1 = normal, >1 = accented, <1 = light) */
+function rmTone(ac, freq, tt, ring, vol = 1) {
+  const peak = 0.26 * vol;
+  const osc = ac.createOscillator(), g = ac.createGain();
+  osc.setPeriodicWave(getViolinWave(ac));
+  osc.frequency.setValueAtTime(freq, tt);
+  osc.connect(g); g.connect(ac.destination);
+  g.gain.setValueAtTime(0, tt);
+  if (vol > 1.2) {            // accent: sharp bite, then settles
+    g.gain.linearRampToValueAtTime(peak, tt + 0.012);
+    g.gain.linearRampToValueAtTime(peak * 0.7, tt + Math.min(0.12, ring * 0.5));
+    g.gain.setValueAtTime(peak * 0.7, tt + Math.max(0.03, ring - 0.05));
+  } else {
+    g.gain.linearRampToValueAtTime(peak, tt + (vol < 0.8 ? 0.05 : 0.025));
+    g.gain.setValueAtTime(peak, tt + Math.max(0.03, ring - 0.05));
+  }
+  g.gain.linearRampToValueAtTime(0, tt + ring);
+  osc.start(tt); osc.stop(tt + ring + 0.02);
+}
+/* metronome tick; strong = beat 1 of the bar */
+function rmClick(ac, tt, strong) {
+  const osc = ac.createOscillator(), g = ac.createGain();
+  osc.type = 'square';
+  osc.frequency.setValueAtTime(strong ? 1760 : 1180, tt);
+  osc.connect(g); g.connect(ac.destination);
+  g.gain.setValueAtTime(0, tt);
+  g.gain.linearRampToValueAtTime(strong ? 0.09 : 0.05, tt + 0.004);
+  g.gain.exponentialRampToValueAtTime(0.0008, tt + 0.05);
+  osc.start(tt); osc.stop(tt + 0.06);
+}
 /* play tokens in rhythm; onStep(i) for each token (rests too), onEnd() */
 const RM_PLAY = { timers: [] };
 function rmStop() { RM_PLAY.timers.forEach(clearTimeout); RM_PLAY.timers = []; }
@@ -6204,17 +6237,8 @@ function rmPlay(tokens, key, bpm, o = {}) {
     const n = rmParse(tk), len = RM_BEATS[n.dur] * beat;
     RM_PLAY.timers.push(setTimeout(() => o.onStep && o.onStep(i), ms));
     if (!n.rest) {
-      const freq = noteInfo(n.pos, key).freq;
       const ring = (o.staccato && o.staccato.includes(i)) ? Math.min(len * 0.45, 0.16) : len * 0.86;
-      const osc = ac.createOscillator(), g = ac.createGain();
-      osc.setPeriodicWave(getViolinWave(ac));
-      osc.frequency.setValueAtTime(freq, tt);
-      osc.connect(g); g.connect(ac.destination);
-      g.gain.setValueAtTime(0, tt);
-      g.gain.linearRampToValueAtTime(0.26, tt + 0.025);
-      g.gain.setValueAtTime(0.26, tt + Math.max(0.03, ring - 0.05));
-      g.gain.linearRampToValueAtTime(0, tt + ring);
-      osc.start(tt); osc.stop(tt + ring + 0.02);
+      rmTone(ac, noteInfo(n.pos, key).freq, tt, ring, o.vol ? (o.vol[i] ?? 1) : 1);
     }
     tt += len; ms += len * 1000;
   });
@@ -6422,6 +6446,365 @@ function buildRhythmHunt(s, meta, slideId) {
     ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
     <div class="ornament-card ${clsOf(c)}" style="max-width:760px;" id="rh-game-${slideId}"></div>`;
   queueVexRender(() => rhStart(slideId));
+  return el;
+}
+
+/* ── HALF-BEAT CELLS ── a 4/4 bar is 8 half-beat cells
+   (하나 그리고 둘 그리고 셋 그리고 넷 그리고). Used by beat_thief / beat_train. */
+const HB_NAMES = ['하나', '그리고', '둘', '그리고', '셋', '그리고', '넷', '그리고'];
+function hbSegs(tokens, start, key) {
+  let h = start || 0;
+  return tokens.map((tk, i) => {
+    const n = rmParse(tk), len = Math.round(RM_BEATS[n.dur] * 2);
+    const sg = { i, start: h, len, n, label: n.rest ? '쉼' : noteInfo(n.pos, key).label };
+    h += len;
+    return sg;
+  });
+}
+function hbSegAt(segs, h) { return segs.find(s => h >= s.start && h < s.start + s.len); }
+function hbName(h) { return h % 2 ? `${HB_NAMES[h - 1]}-그리고` : HB_NAMES[h]; }
+function hbSpan(sg) { return sg.len === 1 ? hbName(sg.start) : HB_NAMES.slice(sg.start, sg.start + sg.len).join('-'); }
+/* row of 8 cells. o: {w, show:Set(token i) | 'all', hl:half, pulse:half, color, tap:'fn', sid, bi, names, ghost:Set(half)} */
+function hbRow(segs, o) {
+  const w = o.w || 28;
+  let html = `<div style="display:flex;gap:2px;justify-content:center;">`;
+  for (let h = 0; h < 8; h++) {
+    const sg = hbSegAt(segs, h);
+    const shown = sg && (o.show === 'all' || (o.show && o.show.has(sg.i)));
+    const first = shown && sg.start === h, last = shown && sg.start + sg.len - 1 === h;
+    const hl = o.hl === h, pulse = o.pulse === h;
+    const bg = shown ? (sg.n.rest ? '#EFE7E6' : (o.segColor && o.segColor(sg)) || o.color) : '#FFF';
+    const fg = shown && !sg.n.rest ? '#FFF' : '#8C4A47';
+    const bd = hl ? '3px solid #D08A00' : pulse ? `3px solid ${o.color}` : shown ? `2px solid ${sg.n.rest ? '#D9C3C1' : 'transparent'}` : '2px dashed #C9C5BC';
+    const rad = `${first ? 7 : 2}px ${last ? 7 : 2}px ${last ? 7 : 2}px ${first ? 7 : 2}px`;
+    html += `<div style="width:${w}px;flex:0 0 ${w}px;display:flex;flex-direction:column;align-items:center;">
+      <div ${o.tap ? `onclick="${o.tap}('${o.sid}',${o.bi ?? 0},${h})"` : ''} class="${pulse ? 'hb-pulse' : ''}" style="box-sizing:border-box;width:100%;height:${o.h || 30}px;border:${bd};border-radius:${rad};background:${bg};color:${fg};
+        display:flex;align-items:center;justify-content:center;font-family:'Jua',sans-serif;font-size:${o.fs || 13}px;${o.tap ? 'cursor:pointer;' : ''}">${first ? sg.label : ''}</div>
+      ${o.names ? `<div style="font-family:'Jua',sans-serif;font-size:${h % 2 ? (o.nfs || 9.5) - 1 : (o.nfs || 9.5)}px;color:${h % 2 ? '#9A968E' : '#3A3833'};margin-top:2px;letter-spacing:-0.5px;white-space:nowrap;">${HB_NAMES[h]}</div>` : ''}
+    </div>`;
+  }
+  return html + '</div>';
+}
+/* play bars of 8 halves with clicks on every beat; bars=[{tokens,start}] */
+function hbPlay(bars, key, bpm, o = {}) {
+  rmStop();
+  const ac = getAudioCtx(), half = 30 / bpm, t0 = ac.currentTime + 0.12;
+  const delay = t => Math.max(0, (t - ac.currentTime) * 1000);
+  bars.forEach((b, bi) => {
+    const base = bi * 8;
+    for (let h = 0; h < 8; h++) {
+      const t = t0 + (base + h) * half;
+      RM_PLAY.timers.push(setTimeout(() => o.onHalf && o.onHalf(bi, h), delay(t)));
+      if (h % 2 === 0) rmClick(ac, t, h === 0);
+    }
+    hbSegs(b.tokens, b.start, key).forEach(sg => {
+      if (!sg.n.rest) rmTone(ac, noteInfo(sg.n.pos, key).freq, t0 + (base + sg.start) * half, sg.len * half * 0.86, 1);
+    });
+  });
+  RM_PLAY.timers.push(setTimeout(() => o.onEnd && o.onEnd(), delay(t0 + bars.length * 8 * half) + 150));
+}
+
+/* beat_thief: count three bars (first = pickup, a middle bar, last bar) in
+   half-beat cells, discover the first and last are short, then move the
+   pickup into the last bar's gap: together they make one full bar. */
+const BT_STATE = {};
+function btRender(sid) {
+  const st = BT_STATE[sid];
+  const box = document.getElementById(`bt-game-${sid}`);
+  if (!st || !box) return;
+  const P = st.cards.length - 1;
+  const cardHtml = (c, ci) => {
+    const segs = hbSegs(c.tokens, c.start, st.key);
+    let show = st.counted.has(ci) ? 'all' : (st.counting === ci ? new Set(segs.filter(s => s.start <= st.hl).map(s => s.i)) : new Set());
+    let segsDraw = segs;
+    if (st.stage === 'done' && ci === 0) { segsDraw = []; show = 'all'; }
+    if (st.stage === 'done' && ci === P) segsDraw = segs.concat(hbSegs(st.cards[0].tokens, st.cards[0].start, st.key).map(s => ({ ...s, i: 99, moved: true })));
+    const pulse = st.stage === 'move' ? (ci === 0 && !st.sel ? st.cards[0].start : (ci === P && st.sel ? 7 : -1)) : -1;
+    const res = st.counted.has(ci) ? (st.stage === 'done' && ci === 0 ? st.movedNote : st.stage === 'done' && ci === P ? '<b style="color:#2E8A5A;">딱 4박!</b>' : c.result) : '';
+    const sel = st.sel && ci === 0;
+    return `<div style="flex:1 1 0;min-width:0;border:3px solid ${sel ? st.color : st.stage === 'done' && ci === P ? '#2E8A5A' : '#D8D5CE'};border-radius:12px;background:#FFF;padding:4px 4px 6px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-family:'Jua',sans-serif;font-size:14px;padding:0 4px;">
+        <span>${c.name}</span>
+        ${st.stage === 'count' && !st.counted.has(ci) ? `<button class="btn btn-${st.cls}" style="font-size:12px;padding:3px 10px;" onclick="btCount('${sid}',${ci})">세어보기</button>` : ''}
+      </div>
+      <div id="bt-staff-${sid}-${ci}" style="min-height:70px;"></div>
+      ${hbRow(segsDraw, { w: 26, h: 28, fs: 12, color: st.color, show, names: true, hl: st.playCard === ci ? st.hl : -1, pulse,
+        segColor: s => s.moved ? '#2E8A5A' : st.color, tap: st.stage === 'move' ? 'btTap' : null, sid, bi: ci })}
+      <div style="font-family:'Jua',sans-serif;text-align:center;font-size:12.5px;min-height:19px;margin-top:3px;">${res}</div>
+    </div>`;
+  };
+  box.innerHTML = `
+    <div style="display:flex;gap:8px;">${st.cards.map(cardHtml).join('')}</div>
+    <div class="ornament-korean" style="text-align:center;font-size:14px;min-height:44px;margin-top:6px;">${st.msg}
+      ${st.stage === 'done' ? `<div style="margin-top:4px;"><button class="btn btn-${st.cls}" style="font-size:13px;padding:5px 14px;" onclick="btPlayJoin('${sid}')">이어서 듣기</button>
+        <button class="btn" style="font-size:12px;padding:5px 12px;margin-left:6px;" onclick="btStart('${sid}')">처음부터</button></div>` : ''}</div>`;
+  st.cards.forEach((c, ci) => {
+    const drawTokens = st.stage === 'done' && ci === 0 ? [] : st.stage === 'done' && ci === P ? c.tokens.concat(st.cards[0].tokens) : c.tokens;
+    if (!drawTokens.length) { document.getElementById(`bt-staff-${sid}-${ci}`).innerHTML = `<div style="height:70px;display:flex;align-items:center;justify-content:center;font-family:'Jua',sans-serif;color:#9A968E;font-size:13px;">레가 이사 갔어요</div>`; return; }
+    const segs = hbSegs(drawTokens, c.start, st.key);
+    renderRhythmStaff(`bt-staff-${sid}-${ci}`, [drawTokens], st.key, { unit: 24, time: ci === 0 ? 'C' : null, scale: 0.86, end: ci === P,
+      colors: segs.map(s => st.playCard === ci && st.hl >= s.start && st.hl < s.start + s.len ? '#D08A00' : s.i >= c.tokens.length ? '#2E8A5A' : '#1F1E1B') });
+  });
+}
+function btCount(sid, ci) {
+  const st = BT_STATE[sid];
+  if (st.counting != null) return;
+  const c = st.cards[ci];
+  st.counting = ci; st.playCard = ci; st.hl = -1;
+  st.msg = '박자를 반 박씩 세어봐요. <b>하나 - 그리고 - 둘 - 그리고...</b>';
+  hbPlay([{ tokens: c.tokens, start: c.start }], st.key, st.bpm, {
+    onHalf: (bi, h) => { st.hl = h; btRender(sid); },
+    onEnd: () => {
+      st.counted.add(ci); st.counting = null; st.playCard = -1; st.hl = -1;
+      st.msg = c.after || '';
+      if (st.counted.size === st.cards.length) { st.stage = 'move'; st.msg = st.moveIntro; }
+      btRender(sid);
+    }
+  });
+  btRender(sid);
+}
+function btTap(sid, ci, h) {
+  const st = BT_STATE[sid];
+  if (st.stage !== 'move') return;
+  const P = st.cards.length - 1, pk = st.cards[0];
+  if (!st.sel) {
+    if (ci === 0 && h === pk.start) {
+      st.sel = true;
+      playFingerNote(noteInfo(rmParse(pk.tokens[0]).pos, st.key).freq);
+      st.msg = '레를 들었어요! 이제 <b>반 박이 빈 칸</b>을 찾아서 눌러요.';
+    } else st.msg = '먼저 <b>첫 마디의 레</b>(반짝이는 칸)를 눌러서 들어요.';
+  } else if (ci === P && h === 7) {
+    st.stage = 'done'; st.sel = false;
+    st.msg = st.done;
+    btPlayJoin(sid);
+    return;
+  } else {
+    const segs = hbSegs(st.cards[ci].tokens, st.cards[ci].start, st.key);
+    const sg = hbSegAt(segs, h);
+    st.msg = sg && ci !== 0 ? `그 칸은 이미 <b>${sg.label}</b>${jo(sg.label, '이', '가')} 차지했어요. 반 박이 <b>비어 있는</b> 칸을 찾아요!` : '반 박 모자란 마디는 어디였죠? 그 마디의 <b>빈 칸</b>에 넣어요.';
+  }
+  btRender(sid);
+}
+function btPlayJoin(sid) {
+  const st = BT_STATE[sid];
+  const P = st.cards.length - 1;
+  const joined = st.cards[P].tokens.concat(st.cards[0].tokens);
+  hbPlay([{ tokens: joined, start: 0 }, { tokens: st.cards[1].tokens, start: 0 }], st.key, st.bpm, {
+    onHalf: (bi, h) => { st.playCard = bi === 0 ? P : 1; st.hl = h; btRender(sid); },
+    onEnd: () => { st.playCard = -1; st.hl = -1; btRender(sid); }
+  });
+  btRender(sid);
+}
+function btStart(sid) {
+  const st = BT_STATE[sid];
+  rmStop();
+  Object.assign(st, { stage: 'count', counted: new Set(), counting: null, playCard: -1, hl: -1, sel: false, msg: st.intro });
+  btRender(sid);
+}
+function buildBeatThief(s, meta, slideId) {
+  const c = s.color || 'a';
+  const el = document.createElement('div');
+  el.className = 'slide';
+  BT_STATE[slideId] = { key: s.key || 'G', cards: s.cards || [], bpm: s.bpm || 84, intro: s.intro || '', moveIntro: s.move_intro || '',
+    done: s.done || '', movedNote: s.moved_note || '', color: colorOf(c, meta), cls: clsOf(c) };
+  el.innerHTML = `
+    <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
+    ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
+    <div class="ornament-card ${clsOf(c)}" style="max-width:780px;" id="bt-game-${slideId}"></div>`;
+  queueVexRender(() => btStart(slideId));
+  return el;
+}
+
+/* beat_train: a bar is a train of 8 half-beat cars. Each note (or rest) of the
+   bar must be put on the car where it starts. rounds=[{title, tokens, start,
+   intro, done, hint, then:[tokens] (bar played after, e.g. pickup → bar 1)}] */
+const TR_STATE = {};
+function trRender(sid) {
+  const st = TR_STATE[sid];
+  const box = document.getElementById(`tr-game-${sid}`);
+  if (!st || !box) return;
+  if (st.finished) {
+    box.innerHTML = `<div style="text-align:center;font-family:'Jua',sans-serif;padding:18px 0;">
+      <div style="font-size:21px;">기차 운전 성공!</div>
+      <div style="font-size:15px;margin-top:6px;">한 번에 맞힌 음표 ${st.firstTry} / ${st.total}개</div>
+      <div class="ornament-korean" style="font-size:14px;margin-top:8px;">${st.outro}</div>
+      <button class="btn btn-${st.cls}" style="font-size:13px;padding:7px 16px;margin-top:12px;" onclick="trStart('${sid}')">다시 하기</button></div>`;
+    return;
+  }
+  const rd = st.rounds[st.cur];
+  const segs = hbSegs(rd.tokens, rd.start, st.key);
+  const curSeg = st.done ? null : segs[st.ti];
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;font-family:'Jua',sans-serif;font-size:14px;"><span>${st.cur + 1} / ${st.rounds.length} · ${rd.title}</span><span style="font-size:12.5px;color:var(--text-mid);">한 번에 맞힘 ${st.firstTry}</span></div>
+    <div id="tr-staff-${sid}"></div>
+    <div style="margin:2px 0 0;">${hbRow(segs, { w: 66, h: 40, fs: 16, nfs: 13, color: st.color, show: st.placed, names: true, hl: st.hl, tap: st.done ? null : 'trTap', sid })}</div>
+    <div class="ornament-korean" style="text-align:center;font-size:14px;min-height:44px;margin-top:8px;">${st.msg}
+      ${st.done ? `<div style="margin-top:4px;"><button class="btn" style="font-size:12px;padding:5px 12px;" onclick="trPlay('${sid}')">다시 듣기</button>
+        <button class="btn btn-${st.cls}" style="font-size:13px;padding:5px 14px;margin-left:6px;" onclick="trNext('${sid}')">${st.cur >= st.rounds.length - 1 ? '결과 보기' : '다음 마디 ▶'}</button></div>` : ''}</div>`;
+  renderRhythmStaff(`tr-staff-${sid}`, [rd.tokens], st.key, { unit: 34, time: rd.start ? 'C' : null, scale: 0.95,
+    colors: segs.map(sg => st.hl >= sg.start && st.hl < sg.start + sg.len && st.playing ? '#D08A00' : curSeg && sg.i === curSeg.i ? st.color : st.placed.has(sg.i) ? '#2E8A5A' : '#1F1E1B') });
+}
+function trAsk(st) {
+  const rd = st.rounds[st.cur];
+  const sg = hbSegs(rd.tokens, rd.start, st.key)[st.ti];
+  return sg.n.rest ? '이번엔 <b>쉼표</b>! 쉼표도 기차 칸을 차지해요. 몇 번째 칸에서 시작할까요?' : `색칠된 음표 <b>${sg.label}</b>${jo(sg.label, '은', '는')} 어느 칸에서 출발할까요?`;
+}
+function trTap(sid, bi, h) {
+  const st = TR_STATE[sid];
+  if (st.done) return;
+  const rd = st.rounds[st.cur];
+  const segs = hbSegs(rd.tokens, rd.start, st.key);
+  const sg = segs[st.ti];
+  if (h === sg.start) {
+    if (!st.missed) st.firstTry++;
+    st.placed.add(sg.i); st.missed = false;
+    if (!sg.n.rest) playFingerNote(noteInfo(sg.n.pos, st.key).freq);
+    const ride = `<b>${sg.label}</b>${jo(sg.label, '은', '는')} '${hbName(sg.start)}'에서 타서 <b>${sg.len}칸</b>(${hbSpan(sg)})을 차지해요.`;
+    st.ti++;
+    if (st.ti >= segs.length) {
+      st.done = true;
+      st.msg = `<b style="color:#2E8A5A;">맞아요!</b> ${ride}<br>${rd.done || ''}`;
+      trRender(sid); trPlay(sid); return;
+    }
+    st.msg = `<b style="color:#2E8A5A;">맞아요!</b> ${ride} ${trAsk(st)}`;
+  } else {
+    st.missed = true;
+    const on = hbSegAt(segs, h);
+    if (on && st.placed.has(on.i)) st.msg = `그 칸엔 이미 <b>${on.label}</b>${jo(on.label, '이', '가')} 타고 있어요. ${trAsk(st)}`;
+    else if (rd.hint) st.msg = rd.hint;
+    else if (sg.i === 0) st.msg = '첫 음은 마디 맨 앞 <b>\'하나\'</b> 칸에서 출발해요!';
+    else { const pv = segs[sg.i - 1]; st.msg = `앞의 <b>${pv.label}</b>${jo(pv.label, '이', '가')} '${hbName(pv.start)}'부터 <b>${pv.len}칸</b>을 차지했어요. 그 바로 다음 칸이에요!`; }
+  }
+  trRender(sid);
+}
+function trPlay(sid) {
+  const st = TR_STATE[sid];
+  const rd = st.rounds[st.cur];
+  const bars = [{ tokens: rd.tokens, start: rd.start }].concat(rd.then ? [{ tokens: rd.then, start: 0 }] : []);
+  st.playing = true;
+  hbPlay(bars, st.key, st.bpm, {
+    onHalf: (bi, h) => { st.hl = bi === 0 ? h : -1; trRender(sid); },
+    onEnd: () => { st.playing = false; st.hl = -1; trRender(sid); }
+  });
+}
+function trLoad(sid) {
+  const st = TR_STATE[sid];
+  Object.assign(st, { ti: 0, placed: new Set(), done: false, missed: false, hl: -1, playing: false });
+  st.msg = `${st.rounds[st.cur].intro || ''} ${trAsk(st)}`;
+  trRender(sid);
+}
+function trNext(sid) {
+  const st = TR_STATE[sid];
+  rmStop();
+  if (st.cur >= st.rounds.length - 1) { st.finished = true; trRender(sid); return; }
+  st.cur++; trLoad(sid);
+}
+function trStart(sid) {
+  const st = TR_STATE[sid];
+  rmStop();
+  Object.assign(st, { cur: 0, firstTry: 0, finished: false });
+  trLoad(sid);
+}
+function buildBeatTrain(s, meta, slideId) {
+  const c = s.color || 'a';
+  const el = document.createElement('div');
+  el.className = 'slide';
+  const rounds = s.rounds || [];
+  TR_STATE[slideId] = { key: s.key || 'G', rounds, bpm: s.bpm || 84, outro: s.outro || '',
+    total: rounds.reduce((a, r) => a + r.tokens.length, 0), color: colorOf(c, meta), cls: clsOf(c) };
+  el.innerHTML = `
+    <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
+    ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
+    <div class="ornament-card ${clsOf(c)}" style="max-width:760px;" id="tr-game-${slideId}"></div>`;
+  queueVexRender(() => trStart(slideId));
+  return el;
+}
+
+/* accent_listen: Bobo plays the same passage two ways (strong beats strong,
+   or the weak notes banged). Pick the natural one. rounds=[{title, lines,
+   good:[vol], bad:[vol], marks:[label], staccato, why, hint, bpm}] */
+const AL_STATE = {};
+function alRender(sid) {
+  const st = AL_STATE[sid];
+  const box = document.getElementById(`al-game-${sid}`);
+  if (!st || !box) return;
+  if (st.finished) {
+    box.innerHTML = `<div style="text-align:center;font-family:'Jua',sans-serif;padding:18px 0;">
+      <div style="font-size:21px;">귀 지휘자 성공!</div>
+      <div style="font-size:15px;margin-top:6px;">${st.rounds.length}문제 중 한 번에 맞힌 문제 ${st.firstTry}개</div>
+      <div class="ornament-korean" style="font-size:14px;margin-top:8px;">${st.outro}</div>
+      <button class="btn btn-${st.cls}" style="font-size:13px;padding:7px 16px;margin-top:12px;" onclick="alStart('${sid}')">다시 하기</button></div>`;
+    return;
+  }
+  const rd = st.rounds[st.cur];
+  const flat = rd.lines.flat();
+  const btn = (k) => {
+    const right = st.solved && k === st.goodSide, wrong = st.picked === k && !right;
+    return `<div style="flex:1 1 0;border:3px solid ${right ? '#2E8A5A' : wrong ? '#B0413E' : '#D8D5CE'};border-radius:12px;background:#FFF;padding:8px;text-align:center;font-family:'Jua',sans-serif;">
+      <div style="font-size:16px;margin-bottom:6px;">보보의 ${k}번 연주 ${right ? '<span style="color:#2E8A5A;">자연스러워요</span>' : ''}</div>
+      <button class="btn${st.playingSide === k ? ' btn-' + st.cls : ''}" style="font-size:13px;padding:5px 14px;" onclick="alHear('${sid}',${k})">${k}번 듣기</button>
+      ${st.solved ? '' : `<button class="btn btn-${st.cls}" style="font-size:13px;padding:5px 14px;margin-left:6px;" onclick="alPick('${sid}',${k})">이게 자연스러워요</button>`}
+    </div>`;
+  };
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;font-family:'Jua',sans-serif;font-size:14px;"><span>${st.cur + 1} / ${st.rounds.length} · ${rd.title}</span><span style="font-size:12.5px;color:var(--text-mid);">한 번에 맞힘 ${st.firstTry}</span></div>
+    <div id="al-staff-${sid}"></div>
+    <div style="display:flex;gap:10px;margin-top:4px;">${btn(1)}${btn(2)}</div>
+    <div class="ornament-korean" style="text-align:center;font-size:14px;min-height:44px;margin-top:8px;">${st.msg}
+      ${st.solved ? ` <button class="btn btn-${st.cls}" style="font-size:13px;padding:5px 14px;margin-left:4px;" onclick="alNext('${sid}')">${st.cur >= st.rounds.length - 1 ? '결과 보기' : '다음 문제 ▶'}</button>` : ''}</div>`;
+  renderRhythmStaff(`al-staff-${sid}`, rd.lines, st.key, { unit: 32, scale: 0.95, staccato: rd.staccato || [],
+    colors: flat.map((_, i) => st.step === i ? '#D08A00' : '#1F1E1B'),
+    labels: st.solved ? rd.marks : null, labelColors: (rd.marks || []).map(m => /강|>/.test(m || '') ? '#B0413E' : '#2459B8') });
+}
+function alHear(sid, k) {
+  const st = AL_STATE[sid], rd = st.rounds[st.cur];
+  const good = k === st.goodSide;
+  st.playingSide = k;
+  rmPlay(rd.lines.flat(), st.key, rd.bpm || 96, { vol: good ? rd.good : rd.bad, staccato: rd.staccato || [],
+    onStep: i => { st.step = i; alRender(sid); }, onEnd: () => { st.step = -1; st.playingSide = 0; alRender(sid); } });
+  alRender(sid);
+}
+function alPick(sid, k) {
+  const st = AL_STATE[sid], rd = st.rounds[st.cur];
+  if (st.solved) return;
+  st.picked = k; st.tries++;
+  if (k === st.goodSide) {
+    st.solved = true;
+    if (st.tries === 1) st.firstTry++;
+    st.msg = `<b style="color:#2E8A5A;">맞아요!</b> ${rd.why}`;
+    alHear(sid, k); return;
+  }
+  st.msg = `<b style="color:#B0413E;">다시 들어봐요.</b> ${rd.hint || ''}`;
+  alRender(sid);
+}
+function alLoad(sid) {
+  const st = AL_STATE[sid];
+  Object.assign(st, { goodSide: Math.random() < 0.5 ? 1 : 2, solved: false, picked: 0, tries: 0, step: -1, playingSide: 0,
+    msg: st.rounds[st.cur].intro || '<b>1번</b>과 <b>2번</b>을 둘 다 들어보고, 더 자연스러운 쪽을 골라요.' });
+  alRender(sid);
+}
+function alNext(sid) {
+  const st = AL_STATE[sid];
+  rmStop();
+  if (st.cur >= st.rounds.length - 1) { st.finished = true; alRender(sid); return; }
+  st.cur++; alLoad(sid);
+}
+function alStart(sid) {
+  const st = AL_STATE[sid];
+  rmStop();
+  Object.assign(st, { cur: 0, firstTry: 0, finished: false });
+  alLoad(sid);
+}
+function buildAccentListen(s, meta, slideId) {
+  const c = s.color || 'a';
+  const el = document.createElement('div');
+  el.className = 'slide';
+  AL_STATE[slideId] = { key: s.key || 'G', rounds: s.rounds || [], outro: s.outro || '', color: colorOf(c, meta), cls: clsOf(c) };
+  el.innerHTML = `
+    <h1 class="slide-title" style="font-size:clamp(16px,2.4vw,22px);">${s.title}</h1>
+    ${s.subtitle ? `<p class="slide-subtitle">${s.subtitle}</p>` : ''}
+    <div class="ornament-card ${clsOf(c)}" style="max-width:760px;" id="al-game-${slideId}"></div>`;
+  queueVexRender(() => alStart(slideId));
   return el;
 }
 
@@ -10055,6 +10438,9 @@ function loadLesson(data) {
     else if (s.type === 'secret_reply') el = buildSecretReply(s, meta, sid);
     else if (s.type === 'rhythm_compare') el = buildRhythmCompare(s, meta, sid);
     else if (s.type === 'rhythm_hunt') el = buildRhythmHunt(s, meta, sid);
+    else if (s.type === 'beat_thief') el = buildBeatThief(s, meta, sid);
+    else if (s.type === 'beat_train') el = buildBeatTrain(s, meta, sid);
+    else if (s.type === 'accent_listen') el = buildAccentListen(s, meta, sid);
     else if (s.type === 'fingerboard_bingo') el = buildFingerboardBingo(s, meta, sid);
     else if (s.type === 'guide_stairs') el = buildGuideStairs(s, meta, sid);
     else if (s.type === 'slur_listen') el = buildSlurListen(s, meta, sid);
